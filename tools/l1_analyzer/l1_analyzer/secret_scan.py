@@ -208,6 +208,10 @@ class Counts(TypedDict):
     total: int
     in_tests: int
     in_docs: int
+    # A credential in code the project's own build does not declare it ships. Counted apart
+    # from production for the same reason as the two above: it is a real finding, and it is
+    # not a finding against the product.
+    in_unshipped: int
     in_production: int
     occurrences: int
     by_rule: dict[str, int]
@@ -216,9 +220,9 @@ class Counts(TypedDict):
 class Hit(NamedTuple):
     """One raw match, before matches of the same credential are grouped together.
 
-    A record rather than a positional tuple. It was declared as five fields and built with
-    six, so the comment naming the five was the only description of it anywhere and it was
-    wrong. Unpacking a six-tuple against five names is a runtime error the moment anything
+    A record rather than a positional tuple. Declared as five fields and built with six, a
+    comment naming the five is the only description of it anywhere and it is wrong.
+    Unpacking a six-tuple against five names is a runtime error the moment anything
     reads it, and every read went through positions rather than names."""
 
     rule: str
@@ -227,6 +231,7 @@ class Hit(NamedTuple):
     line: int
     in_tests: bool
     in_docs: bool
+    in_unshipped: bool
 
 
 class Finding(TypedDict):
@@ -241,6 +246,7 @@ class Finding(TypedDict):
     # A type checker had never run over this package, so the record and the code that fills
     # it had disagreed since the day docs were split out of the test count.
     in_docs: bool
+    in_unshipped: bool
     occurrences: int
 
 
@@ -394,10 +400,10 @@ _BINARY_PROBE_BYTES = 8192
 def _read_text_bytes(path: Path, max_bytes: int) -> bytes | None:
     """The file's bytes, or None when it is binary, too large, or unreadable.
 
-    THE ORDER IS THE POINT. The binary test used to run after `path.read_bytes()`, so every
-    binary file in the tree was read in full and then discarded on the same NUL check. That
-    cost is invisible on a source repository and ruinous on one carrying assets: 45,303
-    committed PNGs across 1.0 GB did not finish scanning in ten minutes, where two ordinary
+    THE ORDER IS THE POINT. A binary test running after `path.read_bytes()` reads every
+    binary file in the tree in full and then discards it on the same NUL check. That cost
+    is invisible on a source repository and ruinous on one carrying assets: 45,303
+    committed PNGs across 1.0 GB do not finish scanning in ten minutes, where two ordinary
     repositories took seconds.
 
     Deciding from the first chunk is content-based, which is why there is no extension list
@@ -470,8 +476,8 @@ def analyze(repo: Path, lang: str) -> SecretScanRow:
     make sense read that way. Occurrences are reported beside each finding."""
     has_packages = _repo_has_packages(repo)
     tracked = _tracked_files(repo)
-    # A record, not a positional tuple. It was declared with five fields and built with six,
-    # so the comment naming the five was the only description and it was wrong. Unpacking a
+    # A record, not a positional tuple. Declared with five fields and built with six, the
+    # comment naming the five is the only description and it is wrong. Unpacking a
     # six-tuple against five names is a runtime error the moment anything reads it.
     raw_hits: list[Hit] = []
     scanned = skipped = 0
@@ -503,6 +509,11 @@ def analyze(repo: Path, lang: str) -> SecretScanRow:
         # Decided on the extension rather than the directory: prose is prose wherever it
         # is filed, and this is the only indicator that scans files which are not code.
         in_docs = not in_tests and (bucket == "docs" or path.suffix.lower() in _DOC_SUFFIXES)
+        # The scope's fourth answer, read here because this scan labels rather than excludes.
+        # `_bucket_reason` returns "unshipped" when the project's own build file names what it
+        # ships and this file is outside it. Before this line a key in `examples/` was counted
+        # against the product, which is the same mistake as counting a key in `docs/`.
+        in_unshipped = not in_tests and not in_docs and bucket == "unshipped"
         text = raw.decode("utf8", errors="ignore")
         # The parser is handed the bytes of the decoded text, not the bytes read off disk.
         # The two differ only for a file carrying something that is not valid UTF-8, where the
@@ -510,7 +521,7 @@ def analyze(repo: Path, lang: str) -> SecretScanRow:
         # dropped bytes against the offsets the regexes below report. Re-encoding costs one
         # pass and makes `_byte_offset` exact by construction rather than by assumption.
         raw_hits.extend(Hit(rule_id, value, relpath, line,
-                            in_tests or line in region_lines, in_docs)
+                            in_tests or line in region_lines, in_docs, in_unshipped)
                         for rule_id, line, value in _scan_text(text, text.encode("utf8"), path.name))
 
     grouped: dict[tuple[str, str], list[Hit]] = {}
@@ -527,6 +538,9 @@ def analyze(repo: Path, lang: str) -> SecretScanRow:
          # also print it.
          "in_docs": (all(site.in_docs for site in sites)
                      and not all(site.in_tests for site in sites)),
+         # Every site in code the build does not ship. One shipped copy makes it a product
+         # finding however many samples also carry it, which is the rule the two above use.
+         "in_unshipped": all(site.in_unshipped for site in sites),
          "occurrences": len(sites)}
         for (rule_id, value), sites in grouped.items()
     ]
@@ -536,9 +550,11 @@ def analyze(repo: Path, lang: str) -> SecretScanRow:
     total = len(findings)
     tests_only = sum(1 for f in findings if f["in_tests"])
     docs_only = sum(1 for f in findings if f["in_docs"])
+    unshipped_only = sum(1 for f in findings if f["in_unshipped"])
     counts: Counts = {
         "total": total, "in_tests": tests_only, "in_docs": docs_only,
-        "in_production": total - tests_only - docs_only,
+        "in_unshipped": unshipped_only,
+        "in_production": total - tests_only - docs_only - unshipped_only,
         "occurrences": len(raw_hits),
         "by_rule": dict(sorted(Counter(f["rule"] for f in findings).items()))}
     scope_note = ("git-tracked files only" if tracked is not None
@@ -548,8 +564,9 @@ def analyze(repo: Path, lang: str) -> SecretScanRow:
     # The file counts are now named as file counts and stand on their own.
     details = (
         f"{total} distinct secret(s) in {len(raw_hits)} occurrence(s) across {scanned} scanned "
-        f"file(s); {total - tests_only - docs_only} of the secret(s) are in production code, "
-        f"{docs_only} only in documentation and {tests_only} only in the test tree; "
+        f"file(s); {total - tests_only - docs_only - unshipped_only} of the secret(s) are in "
+        f"production code, {docs_only} only in documentation, {unshipped_only} only in code the "
+        f"build does not declare it ships and {tests_only} only in the test tree; "
         f"scope: {scope_note}; "
         "the canon's second Slop arm, a confirmed true positive, is not evaluated: "
         "no credential is validated against its issuer"

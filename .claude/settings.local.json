@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Skill(sitrep)",
+      "Skill(buzz-audit)",
+      "WebFetch(domain:deslop.live)",
+      "Skill(root-cause)",
+      "WebFetch(domain:osf.io)",
+      "WebFetch(domain:adamzacharywasserman.com)"
+    ]
+  }
+}

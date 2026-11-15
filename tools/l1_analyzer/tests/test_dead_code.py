@@ -164,7 +164,30 @@ def test_a_pytest_plugin_hook_and_a_test_function_are_never_flagged():
     r = _analyze({"plugin.py": src,
                   "examples/test_cart.py": "def test_total():\n    assert True\n"}, "python")
     assert _names(r["findings"]) == set()
-    assert r["counts"]["entry_points"] == 3
+    # TWO, NOT THREE, SINCE 2026-11-14. `examples/test_cart.py` is named like a test, so it
+    # left the production tree and its `test_total` is no longer a production entry point at
+    # all. L1.12 measures dead code in production source, so a function that is not in that
+    # source cannot be counted either dead or alive. Before that, a test-named file outside a
+    # directory called test or tests was audited as production code.
+    assert r["counts"]["entry_points"] == 2
+
+
+def test_a_test_named_function_inside_a_production_file_is_still_an_entry_point():
+    """What the fixture above was protecting, now that the test FILE is out of scope.
+
+    A production module may define a function pytest will collect by name, and nothing imports
+    it. That is the shape the plugin-hook rule exists for, and it survives the scope change
+    because the file holding it is production code whatever the function is called.
+    """
+    src = ("def test_helper_contract():\n"
+           "    return None\n"
+           "\n"
+           "\n"
+           "def pytest_configure(config):\n"
+           "    return None\n")
+    r = _analyze({"pkg/support.py": src}, "python")
+    assert _names(r["findings"]) == set()
+    assert r["counts"]["entry_points"] == 2
 
 
 def test_dunder_and_main_are_never_flagged():

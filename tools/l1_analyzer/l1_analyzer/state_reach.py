@@ -243,6 +243,41 @@ def _follow_local(ref: Node, name: Node, sp: LangSpec, closed_sets: dict[str, in
     return state_partition.output()
 
 
+def _matches_everything(arm: Node) -> bool:
+    """Whether this arm catches every value the arms before it did not. Asked of the arm.
+
+    THE WORD "default" WAS LOOKED FOR IN THE ARM'S TEXT until 2026-11-14, and it was wrong in
+    both directions on real code. A Python `case _:` prints as `case _`, holds no "default",
+    and so was counted as an arm that needed one more class than the match has. A Java or C#
+    label carrying the word in lower case, `case defaultTimeout:`, read as the default and
+    silently dropped the class matching no arm. The count decides whether a state reaches the
+    D tier, so being out by one moves a grade rather than a decimal.
+
+    Every grammar answers it the same way once the question goes to the tree: a catch-all arm
+    carries NO VALUE to compare against. Java's `default:` label has no named child, C#'s
+    `default:` section holds only statements, and Python's `case _:` holds a pattern whose only
+    child is the anonymous `_`. A Python capture pattern, `case other:`, binds every value and
+    is the same thing, which a single-component dotted name is and a qualified `Colour.RED` is
+    not.
+
+    No list of spellings, which is the point: a list of words needs one entry per language and
+    is missing the next one by construction.
+    """
+    matched = [child for child in arm.named_children
+               if child.type != "block" and not child.type.endswith("_statement")
+               and not child.type.endswith("_expression_statement")]
+    if not matched:
+        return True
+    for one in matched:
+        inside = list(one.named_children)
+        if not inside:
+            return True
+        if len(inside) == 1 and inside[0].type == "dotted_name" \
+                and len(list(inside[0].named_children)) <= 1:
+            return True
+    return False
+
+
 def _switch_partition(subject: Node, switch: Node, arm_type: str) -> Reach:
     """The partition a switch cuts in its subject: one class per arm, plus one for the
     values that match no arm when there is no default.
@@ -256,8 +291,13 @@ def _switch_partition(subject: Node, switch: Node, arm_type: str) -> Reach:
     The key is the switch's own span, so the same switch read twice is one discriminator
     and two different switches on one state are two."""
     arms = [n for n in _refs(switch, lambda n: n.type == arm_type)]
-    has_default = any("default" in _text(a).split(":", 1)[0] for a in arms)
-    classes = len(arms) + (0 if has_default else 1)
+    # THE ARMS THAT CARRY A VALUE, PLUS ONE, ALWAYS. The `+1` is the catch-all arm's own class
+    # when one is written and the implicit no-match class when it is not, so asking the arm what
+    # it holds tells those two apart without changing the total. Counting a catch-all arm as an
+    # arm AND adding one counts the same class twice, which is what the word test did when it
+    # failed to recognise `case _:`.
+    carrying = [one for one in arms if not _matches_everything(one)]
+    classes = len(carrying) + 1
     return state_partition.finite(classes, False, f"switch:{switch.start_byte}")
 
 
@@ -293,7 +333,7 @@ def _categorize(ref: Node, sp: LangSpec, closed_sets: dict[str, int | None], cel
     # languages whose class state is keyed by a bare identifier, C, C# and Java, a field is
     # enumerated as `v`, so a read of it off ANOTHER receiver puts that identifier on the
     # right of the dot. Every row here was written for the state as the RECEIVER, so the
-    # name half fell off the bottom into the unmodeled-construct terminal. It was the
+    # name half falls off the bottom into the unmodeled-construct terminal. That is the
     # largest single shape in the corpus's silence: 173 sites in C# and 142 in Java.
     #
     # The member access IS the reference, so this re-enters the same dispatch one node up
@@ -531,9 +571,9 @@ def _flow(node: Node | None, sp: LangSpec, closed_sets: dict[str, int | None], c
         return walked
     # THE TWO ROWS THE COMMENT ABOVE PROMISED AND NOBODY WROTE. It excludes the call form
     # deliberately and correctly, but excluding a shape from one row is not the same as
-    # handling it, and until 2026-08-17 both forms fell through to the total row. That is why
-    # the honest-framework reference server came back unresolved on its own route table:
-    # `@app.get("/")` is the whole of what that server does with `app`.
+    # handling it, and without these two rows both forms fall through to the total row.
+    # That is how the honest-framework reference server comes back unresolved on its own
+    # route table: `@app.get("/")` is the whole of what that server does with `app`.
     #
     # Both spellings reach the same conclusion. The state is consumed by the inner call, and
     # what comes back is a registrar applied to a definition. `app` never reaches an arm

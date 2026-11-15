@@ -75,4 +75,5 @@ def test_every_scope_says_which_judgment_calls_it_makes(tmp_path):
     for named in scope.SCOPES:
         entry = scope.scope_rule(named)
         assert "buckets" in entry, named
-        assert set(entry["buckets"]) <= {"docs", "tooling", "root-script"}, named
+        assert set(entry["buckets"]) <= {"docs", "tooling", "root-script",
+                                         "unshipped"}, named

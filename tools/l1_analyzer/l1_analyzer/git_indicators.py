@@ -29,7 +29,7 @@ from l1_analyzer.indicators import (
     band,
 )
 from l1_analyzer.pytest_trace import L1Result
-from l1_analyzer.scope import _TEST_STEM_SUFFIXES, WHOLE_REPO
+from l1_analyzer.scope import _TEST_STEM_SUFFIXES, WHOLE_REPO, is_test_file
 
 if TYPE_CHECKING:
     from l1_analyzer.panel import Panel
@@ -183,9 +183,9 @@ def compute_git_indicators(repo: Path, since: str | None, until: str | None) -> 
     results: Panel = {}
 
     l1 = doc_only / total_commits * 100
-    # Every one of these carries the counts behind it. Six published a bare percentage
-    # until 2026-08-18, and answering "why is this repository Slop on L1.5" meant
-    # re-deriving from git log what the analyzer had already counted and discarded.
+    # Every one of these carries the counts behind it. A bare percentage makes answering
+    # "why is this repository Slop on L1.5" a re-derivation from git log of what the
+    # analyzer already counted and would otherwise discard.
     results["L1.1"] = {"value": round(l1, 1), "band": band(l1, 10, 1, higher_is_better=True),
                        "details": f"{doc_only} doc-only / {total_commits} commits"}
 
@@ -215,40 +215,12 @@ def compute_git_indicators(repo: Path, since: str | None, until: str | None) -> 
 
     return results
 
-# Files whose path marks them as test code (used by L1.8).
-_TEST_PATH_MARKERS = frozenset({"test", "tests", "spec", "specs", "__tests__"})
-# A .NET test project is a sibling directory named <Project>.Tests, never a plain
-# `tests/` parent. The production scope learned this in the same pass; L1.8 needs it too.
-_TEST_DOTTED_MARKERS = ("test", "tests", "spec", "specs")
-# The .NET and JVM file convention, in its original casing. Capitalised on purpose: see
-# _is_test_file.
+# Which files are test code is `scope.is_test_file`, and it is not spelled here. This module
+# carried its own copy, with its own marker tables, and L1.8 read that copy while the
+# production scope read a different one: the two disagreed about every test-named file sitting
+# outside a directory called test or tests, and the scope's answer set the L1.19 denominator.
 _SRC_EXTS = frozenset({".py", ".rs", ".c", ".h", ".cpp", ".js", ".jsx", ".mjs", ".cjs",
                        ".ts", ".tsx", ".java", ".cs", ".go", ".rb", ".kt", ".swift", ".php"})
-
-def _is_test_file(path: Path) -> bool:
-    """True when a path is test code, for the L1.8 test-to-production split.
-
-    Two arms beyond the original ones carry the .NET and JVM conventions, which the
-    Python, Go and JavaScript arms could not see. Without them L1.8 reported
-    Newtonsoft.Json as "0 test / 193720 production LOC", band Slop, for a repository
-    with 704 test files: the exact inverse of the truth, on a scored indicator.
-
-    A dotted project directory (Newtonsoft.Json.Tests) is a test directory, matching the
-    same rule the production scope uses. A stem ending in a CAPITALISED Test, Tests, Spec
-    or Specs (JsonSerializerTests.cs) is a test file. The capital is what makes that arm
-    safe: `Latest.java` ends with "test" when lowercased and would otherwise be counted
-    as test code, while `SmokeTests.cs` reads as one only in its original casing.
-    """
-    lowered = {p.lower() for p in path.parts}
-    if lowered & _TEST_PATH_MARKERS:
-        return True
-    if any(p.endswith("." + m) for p in lowered for m in _TEST_DOTTED_MARKERS):
-        return True
-    name = path.name.lower()
-    suffix = path.suffix.lower()
-    if name.startswith("test_") or name.endswith(("_test" + suffix, ".test" + suffix, ".spec" + suffix)):
-        return True
-    return path.stem.endswith(_TEST_STEM_SUFFIXES)
 
 def _test_to_prod_ratio(repo: Path) -> L1Result:
     """L1.8: lines of test code / lines of production code."""
@@ -256,7 +228,7 @@ def _test_to_prod_ratio(repo: Path) -> L1Result:
     test_loc = prod_loc = 0
     for path, text in files:
         n = len(text.splitlines())
-        if _is_test_file(path):
+        if is_test_file(path):
             test_loc += n
         else:
             prod_loc += n

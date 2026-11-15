@@ -16,6 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TypedDict
 
+from l1_analyzer import shipped as shipped_build
 from l1_analyzer import test_regions
 from l1_analyzer.boundary import boundary
 
@@ -44,7 +45,7 @@ _TEST_DIR_MARKERS = frozenset({"test", "tests"})
 # ---------------------------------------------------------------------------
 #
 # A scope is the set of directory names an indicator removes from its measurement. It
-# used to travel as a bare tuple argument, and sixteen call sites decided their scope from
+# travelling as a bare tuple argument, and sixteen call sites decided their scope from
 # a tuple written beside them: eight spelled ("tests", "test") out in full, five reached
 # ("tests", "test", "conformance") through three separately defined module constants, and
 # three passed (). The tuple had no name, so nothing in the package recorded which
@@ -70,9 +71,15 @@ class Scope(TypedDict):
     measured under it. `indicators` names panel keys, plus any consumer that publishes a
     number without being a panel entry (the CLI gate's type-escape ratchet).
 
-    `buckets` names which of the three judgment-call exclusions this scope makes: docs,
-    tooling, root-script. They were unconditional, so a scope could not decline them, and
-    the reader that had to decline them implemented the whole rule a second time instead.
+    `buckets` names which of the four judgment-call exclusions this scope makes: docs,
+    tooling, root-script, unshipped. They were unconditional, so a scope could not decline them,
+    and the reader that had to decline them implemented the whole rule a second time instead.
+
+    `unshipped` is the only one of the four that asks the project rather than deciding for it.
+    See l1_analyzer.shipped: the scope removed a directory named `test` or `tests` and nothing
+    else, so every other directory was production, and on 2026-11-15 four columns measured what
+    that admitted. A scope that declines this bucket measures a project's examples and
+    benchmarks as its product.
     Vendored trees and machine output are not listed because no scope may decline those:
     neither is anybody's code here, whatever the question being asked."""
     excludes: tuple[str, ...]
@@ -94,7 +101,7 @@ SCOPES: dict[str, Scope] = {
     # 24 of 57 absolute-path findings on the run that prompted the scope fix.
     PRODUCTION: {
         "excludes": ("tests", "test"),
-        "buckets": ("docs", "tooling", "root-script"),
+        "buckets": ("docs", "tooling", "root-script", "unshipped"),
         # L1.12 measures dead code in production source and divides by production LOC, and
         # it splits its reference sites into production and test so a symbol only the
         # tests call is disclosed rather than called dead. L1.14 counts the whole tree,
@@ -114,7 +121,7 @@ SCOPES: dict[str, Scope] = {
     # hand-piles logic into an append-only conformance table.
     PRODUCTION_WITHOUT_CONFORMANCE: {
         "excludes": ("tests", "test", "conformance"),
-        "buckets": ("docs", "tooling", "root-script"),
+        "buckets": ("docs", "tooling", "root-script", "unshipped"),
         # L1.21 joined on 2026-09-05. It had reached for PRODUCTION directly, so the table
         # could say a directory is not production and the clause check would read it
         # anyway. A fault-injection double that subclasses a connection IS inheritance, and
@@ -179,6 +186,22 @@ _TEST_FRAMEWORK_MARKERS = (
     "from vitest", "require('mocha')",
 )
 
+# What a test file holds when it names no framework at all. A suite written with bare asserts
+# still declares its tests, and both conventions below are collected by name rather than by
+# import: pytest finds `def test_`, and unittest and the xUnit family find a `class Test`.
+_TEST_DECLARATION_MARKERS = ("def test_", "def test(", "async def test_",
+                             "class Test", "func Test", "fn test_", "sub test_")
+
+# How a line of code opens, in the nine languages. A marker is believed only on a line that
+# begins this way, because `test_regions.py` is a production module about Rust test regions and
+# its own docstring explains `#[cfg(test)] mod tests { ... }`. Prose opens with a word or a
+# number; a statement opens with one of these.
+_READS_AS_A_STATEMENT = (
+    "import ", "from ", "using ", "require", "const ", "let ", "var ",
+    "def ", "async def ", "class ", "func ", "fn ", "sub ", "describe(", "it(", "test(",
+    "#[", "@", "[", "public ", "internal ", "private ", "protected ", "static ",
+)
+
 _TEST_MARKER_WINDOW = 4096       # a framework import sits at the top of a file
 _GENERATED_WINDOW = 2048         # so does a toolchain's banner
 
@@ -200,7 +223,7 @@ def _test_dir_corroborated(directory: Path) -> bool:
     for f in entries:
         if not f.is_file():
             continue
-        # By FILE NAME only. _is_test_file also believes a path component, so using it
+        # By FILE NAME only. `is_test_file` also believes a path component, so using it
         # here would let a renamed directory corroborate itself, which is the exact
         # circularity this function exists to break.
         if _test_file_by_name(f):
@@ -222,19 +245,129 @@ def head_carries_any(head: str, markers: tuple[str, ...]) -> bool:
 
 
 def _test_file_by_name(path: Path) -> bool:
-    """The file-name half of _is_test_file: test_x, x_test.ext, x.spec.ext, XTests.cs.
+    """The file-name half of `is_test_file`: test_x, x_test.ext, x.spec.ext, XTests.cs.
+
     Deliberately excludes the path-component arm, so this cannot be satisfied by the
-    directory name under examination."""
+    directory name under examination. `_test_dir_corroborated` asks it of the files inside a
+    directory whose own name is under suspicion, and a rule that believed the directory too
+    would corroborate that directory with itself.
+
+    THAT IS AN ARGUMENT ABOUT THE PATH ARM AND NOT ABOUT THE FILE, which is how a test-named
+    file came to sit in the production denominator for eight months. `_bucket_reason` asked
+    only whether a path component was named test or tests, so
+    `erpnext/accounts/doctype/account/test_account.py` was audited as production code beside
+    `account.py`. Measured across the Python lane's 55 repositories on 2026-11-14: 3,590
+    test-named .py files inside 73,925 production files, and 3,346 of those sit beside the
+    module they test, where no directory rule can reach them.
+
+    `tests.` joined the prefixes to keep thread_surface's Rust arm when its own copy of this
+    question was deleted: `test.rs` already matched on the `test.` prefix and `tests.rs` did
+    not match anything.
+    """
     name = path.name.lower()
     suffix = path.suffix.lower()
     stem = path.stem.lower()
     # Hyphen as well as underscore: libuv writes test/test-tcp-open.c and carries no
     # framework import at all, so a rule that knew only test_ and _test would fail to
     # corroborate a genuine test tree and start measuring it as production.
-    return (name.startswith(("test_", "test-", "test."))
+    return (name.startswith(("test_", "test-", "test.", "tests."))
             or stem.endswith(("_test", "-test", ".test", ".spec", "_spec", "-spec"))
             or name.endswith((".test" + suffix, ".spec" + suffix))
             or path.stem.endswith(_TEST_STEM_SUFFIXES))
+
+
+# Every directory name that says test code, for the whole answer below. Wider than
+# `_TEST_DIR_MARKERS`, which is the set the PRODUCTION scope excludes on and which stays as it
+# is: this set answers "is this file test code" for L1.8 and the thread surface, and that is a
+# different question from "does this directory name, once corroborated, scope its tree out".
+_TEST_PATH_MARKERS = frozenset({"test", "tests", "spec", "specs", "__tests__"})
+
+# A .NET test project is a sibling directory named <Project>.Tests, never a plain `tests/`.
+_TEST_DOTTED_MARKERS = ("test", "tests", "spec", "specs")
+
+
+def is_test_file(path: Path) -> bool:
+    """Whether this file is test code. THE ONE ANSWER, for every caller in nine languages.
+
+    It was spelled three times until 2026-11-14: the name-only half above, a fuller copy in
+    git_indicators.py that L1.8 read, and a Rust-only copy in thread_surface.py. The copy that
+    set the L1.19 production denominator was the one that never looked at the file name, which
+    is how 3,590 test files came to be audited as production code. Three answers to one
+    question is three chances for an indicator to grade the same file differently, and it is
+    the same defect as the four copies of the four-readings rule.
+
+    Two arms. A path component that names a test directory, in any of the five spellings or as
+    a dotted .NET project suffix; or the file's own name, by `_test_file_by_name`.
+
+    The capitalised stem arm inside that function is what makes the .NET and JVM conventions
+    safe: `Latest.java` ends with "test" once lowercased and would otherwise read as test code,
+    while `SmokeTests.cs` reads as one only in its original casing. Without those arms L1.8
+    reported Newtonsoft.Json as 0 test lines against 193,720 production lines, band Slop, for a
+    repository holding 704 test files.
+    """
+    lowered = {part.lower() for part in path.parts}
+    if lowered & _TEST_PATH_MARKERS:
+        return True
+    if any(part.endswith("." + marker) for part in lowered
+           for marker in _TEST_DOTTED_MARKERS):
+        return True
+    return _test_file_by_name(path)
+
+
+@boundary
+def _file_holds_tests(path: Path) -> bool:
+    """Whether this file's opening text shows it holds tests, by framework or by declaration.
+
+    A NAME IS NOT ENOUGH, and this package proved it on itself. `lang_spec.py` ends in `_spec`
+    and `test_regions.py` begins with `test_`, and both are production modules of the analyzer;
+    jax ships `jax/_src/test_util.py` as a public API for its users to test their own code. A
+    rule that read the name alone took all three out of the production tree, which is the same
+    kind of error as counting a test file as production, pointing the other way.
+
+    This is the rule `_test_dir_corroborated` already applies to a directory whose own name is
+    under suspicion, asked of a file instead, and it reads the same window. Two arms, because a
+    suite that imports no framework still declares its tests: pytest collects `def test_` by
+    name and the xUnit family collects a `class Test`.
+
+    An unreadable file yields an empty head, so it is NOT called a test file and stays in the
+    production audit, which is the conservative direction: it can add a file to a measurement
+    and never silently remove one.
+    """
+    for line in boundary_in_file_head(path, _TEST_MARKER_WINDOW).splitlines():
+        stripped = line.strip()
+        if not stripped.startswith(_READS_AS_A_STATEMENT):
+            continue
+        if head_carries_any(line, _TEST_FRAMEWORK_MARKERS):
+            return True
+        # A DECLARATION THAT RETURNS SOMETHING IS NOT A TEST. pytest ignores whatever a test
+        # function returns, so `def test_names() -> list[str]` is a production helper that
+        # happens to be named like one; `scripts/test_inventory.py` declares exactly that and
+        # was taken out of the production tree by an earlier version of this arm.
+        if head_carries_any(line, _TEST_DECLARATION_MARKERS) and "->" not in line:
+            return True
+    return False
+
+
+def _under_a_dot_directory(path: Path, repo: Path) -> bool:
+    """Whether any directory between the repository root and this file begins with a dot.
+
+    Such a directory holds the repository's tooling rather than its artifact: CI workflows,
+    editor settings, agent scratch space. `pytorch/.github/scripts/test_cherry_pick.py` was
+    production code until 2026-11-14, and so were 47 other CI scripts across the Python lane.
+
+    A rule over the components rather than a list of names, by the argument this module already
+    makes about `_TEST_WORDS`: a list grows by one every time somebody spells it differently,
+    and each miss is silent.
+
+    RELATIVE TO THE REPOSITORY, because the paths reaching `_bucket_reason` are absolute. A
+    checkout living under `~/.local/src/thing` would otherwise have its entire tree excluded,
+    and nothing on the machine this was written on would have shown it.
+    """
+    try:
+        relative = path.relative_to(repo)
+    except ValueError:
+        return False
+    return any(part.startswith(".") for part in relative.parent.parts)
 
 
 def _claiming_dir(path: Path, component: str) -> Path | None:
@@ -316,10 +449,10 @@ def _rglob_files(repo: Path, pattern: str) -> Iterator[Path]:
     reaches the filesystem through this line.
 
     `Path.rglob` yields directories as well as files, so a directory whose name ends in
-    a source extension (node_modules/decimal.js is a real one) used to reach a reader,
-    raise IsADirectoryError, and be disclosed as "1 file(s) unreadable and excluded".
-    It is not a file and it is not unreadable, so that disclosure was false. A directory
-    is now neither measured nor counted. `is_file()` follows symlinks, so a symlinked
+    a source extension (node_modules/decimal.js is a real one) would otherwise reach a
+    reader, raise IsADirectoryError, and be disclosed as "1 file(s) unreadable and
+    excluded". It is not a file and it is not unreadable, so that disclosure would be
+    false. A directory is neither measured nor counted. `is_file()` follows symlinks, so a symlinked
     source file is still read, and a file the process may not read still reaches the
     reader and is still disclosed as unreadable.
 
@@ -455,6 +588,29 @@ def _repo_has_packages(repo: Path) -> bool:
     return any(not _in_ignored_dir(f, ()) for f in _rglob_files(repo, "__init__.py"))
 
 
+# honest-code-allow: L1.21.9 - measured before the cache was kept, and the numbers are in the docstring
+@lru_cache(maxsize=256)
+def shipping_for(repo: Path, extension: str) -> shipped_build.Shipped:
+    """What this repository's build declares it ships, for one file extension.
+
+    MEASURED, NOT ASSUMED, because a cache put in ahead of a measurement is a guess. One cold
+    call on home-assistant/core costs 3.622 seconds: it parses the build file and then walks the
+    tree once, to check that source of this kind lives under the roots the build named.
+    `_bucket_reason` asks this question once per source file, and that repository holds 11,245
+    of them, so the uncached reading is 11,245 walks and 679 minutes against 3.6 seconds and
+    2.3 milliseconds of cache hits. The answer is a property of the repository and not of the
+    file, so the repetition buys nothing.
+
+    Bounded at 256, so a process measuring a whole column keeps the recent answers and re-reads
+    the rest rather than holding every tree it has ever seen.
+
+    The file walk is handed to the reader rather than written again inside it, so the two
+    cannot drift apart about which directories are vendored, nested or ignored by git."""
+    def find(pattern: str) -> list[Path]:
+        return [f for f in _rglob_files(repo, pattern) if not _in_ignored_dir(f, ())]
+    return shipped_build.declared_shipping(repo, extension, find)
+
+
 @boundary
 def _bucket_reason(path: Path, repo: Path, has_packages: bool, scope: str) -> str | None:
     """Why this source file is scoped out of the audit, or None to keep it. General
@@ -466,11 +622,39 @@ def _bucket_reason(path: Path, repo: Path, has_packages: bool, scope: str) -> st
     reason = _extra_reason(parts, rule["excludes"], path)
     if reason is not None:
         return reason
+    # THE FILE'S OWN NAME, asked after the directory arm above so that a file inside a
+    # corroborated test tree still reports the directory as its reason and the data moves only
+    # for the files this arm adds. See `_test_file_by_name`: the enumeration runs over the
+    # production tree, and a file named like a test is not production code wherever it sits.
+    # THE DIRECTORY BEFORE THE FILE, so a dot directory's whole contents report one reason and
+    # a reader sees it excluded as a unit. `.github/scripts/test_cherry_pick.py` satisfies both
+    # arms, and "we did not audit .github" says more than "that one file was named like a test".
+    if _under_a_dot_directory(path, repo):
+        return "dot-directory"
+    if rule["excludes"] and _test_file_by_name(path) and _file_holds_tests(path):
+        return "test-file"
     calls = rule["buckets"]
     if "docs" in calls and "docs" in parts:
         return "docs"
     if "tooling" in calls and path.name in _TOOLING_FILES:
         return "tooling"
+    # WHAT THE BUILD SAYS IT SHIPS, asked of the build and not of a list of directory names.
+    # Four lanes measured this hole on 2026-11-15: Python published 27,213 of 221,182 decision
+    # points, 12.3 per cent, from `examples`, `scripts`, `sandbox`, `benchmarks` and the rest,
+    # and huggingface/diffusers published 36.0 per cent of its own. TypeScript: zod 740 of
+    # 4,144 points from `bench` and `scripts`. Java: disruptor's points came from Gradle source
+    # sets no directory rule can see. C#: 31 of yarp's 210 point-bearing files sit in
+    # `testassets` and `samples`. A name list would be the same mistake as `has_tests()`
+    # matching filenames while the build decided, so the project's own build file answers.
+    #
+    # A project that declares nothing keeps every file, and `shipping_for(...)["by"]` says why
+    # on the row. Silence here is the one case a reader most needs to see, so it is never
+    # resolved into a default.
+    if "unshipped" in calls and repo in path.parents:
+        says = shipping_for(repo, path.suffix.lower())
+        if says["declared"] and not shipped_build.inside(
+                path.relative_to(repo).as_posix(), says["roots"]):
+            return "unshipped"
     # Machine output is not the author's code. Measuring its mutable state, its type
     # escapes or its conformity reports on a code generator nobody in this repository
     # wrote. The marker is the toolchain's own declaration, read from the header only.

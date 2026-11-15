@@ -9,6 +9,7 @@ import subprocess
 
 import pytest
 from l1_analyzer import gate, git_indicators, indicators, pytest_trace, scope
+from l1_analyzer import scope
 from l1_analyzer.git_indicators import compute_git_indicators
 from l1_analyzer.incomplete import IncompleteCode
 from l1_analyzer.indicators import (
@@ -206,7 +207,7 @@ def _escapes(tmp_path, lang, fname, code):
 
 def test_l1_15_detects_python_any(tmp_path):
     # Two uses. The import names the symbol; it does not opt out of anything, and this
-    # assertion read "3 escapes  # import + param + return" until 2026-08-18.
+    # Not "3 escapes": the import is not an escape.
     res = _escapes(tmp_path, "python", "a.py", "from typing import Any\ndef f(x: Any) -> Any:\n    return x\n")
     assert res["details"].startswith("2 escapes")
 
@@ -641,10 +642,20 @@ def test_l1_15_density_over_a_kloc_is_slop(tmp_path):
 
 
 def test_l1_19_falls_back_to_static_when_no_tests(tmp_path):
+    """A tree with no suite publishes no share, and says what it enumerated instead.
+
+    This asserted `isinstance(res["value"], int)` until 2026-11-12, which is the defect
+    rather than the contract: the value field is the share a suite exercised, run_panel reads
+    any number there as publishable, and the static enumeration's value is a COUNT. So
+    videojs/video.js published 10242 as a percentage and react-hook-form was recorded RAN
+    because 1043.0 is a number. The count now has a field named for what it is.
+    """
     (tmp_path / "m.py").write_text("def f(x):\n    if x:\n        return 1\n    return 0\n")
     res = indicators._decision_space_l19(tmp_path, "python", exec_tests=True, timeout_seconds=60.0, python_executable=None, build_args=())
     assert res["band"] == "n/a" and "coverage not measured" in res["details"]
-    assert isinstance(res["value"], int) and res["value"] >= 1
+    assert res["value"] == "n/a"
+    assert isinstance(res["decision_points"], int) and res["decision_points"] >= 1
+    assert "finite decision points enumerated" in res["details"]
 
 
 # --- pytest_trace edge paths (real execution) -------------------------------
@@ -927,22 +938,22 @@ def test_l1_8_counts_a_dotted_dotnet_test_project_as_test_code():
     """Newtonsoft.Json reported "0 test / 193720 production LOC", band Slop, for a repo
     with 704 test files. Its tests live in Src/Newtonsoft.Json.Tests, and no arm of the
     predicate knew that shape."""
-    assert git_indicators._is_test_file(Path("Src/Newtonsoft.Json.Tests/Serialization/X.cs"))
+    assert scope.is_test_file(Path("Src/Newtonsoft.Json.Tests/Serialization/X.cs"))
 
 
 def test_l1_8_counts_a_capitalised_test_stem_as_test_code():
     """The .NET and JVM file convention: JsonSerializerTests.cs, SmokeTest.java."""
-    assert git_indicators._is_test_file(Path("src/JsonSerializerTests.cs"))
-    assert git_indicators._is_test_file(Path("src/SmokeTest.java"))
-    assert git_indicators._is_test_file(Path("src/ReaderSpec.scala"))
+    assert scope.is_test_file(Path("src/JsonSerializerTests.cs"))
+    assert scope.is_test_file(Path("src/SmokeTest.java"))
+    assert scope.is_test_file(Path("src/ReaderSpec.scala"))
 
 
 def test_l1_8_does_not_count_a_word_that_merely_ends_in_test():
     """`Latest.java` ends with "test" once lowercased. The capital in the stem arm is
     what keeps production code out of the numerator."""
-    assert not git_indicators._is_test_file(Path("src/Latest.java"))
-    assert not git_indicators._is_test_file(Path("src/manifest.py"))
-    assert not git_indicators._is_test_file(Path("src/Protest.cs"))
+    assert not scope.is_test_file(Path("src/Latest.java"))
+    assert not scope.is_test_file(Path("src/manifest.py"))
+    assert not scope.is_test_file(Path("src/Protest.cs"))
 
 
 def test_l1_8_ratio_moves_when_the_dotted_project_is_recognised(tmp_path):

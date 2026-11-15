@@ -43,8 +43,8 @@ def _verdict_of(result: object) -> str:
     """A panel entry's verdict, or ABSENT_VERDICT when it carries none.
 
     Not "n/a", which is what thread_surface says for a language it has no scanner for.
-    The two are different facts and shared one string until 2026-08-18, so the gate could
-    not tell them apart and printed the scanner sentence for both.
+    The two are different facts, and one string for both leaves the gate unable to tell
+    them apart, printing the scanner sentence for a repository that simply has no overrides.
 
     The panel is typed `dict[str, L1Result]` and L1Result declares only value, band and
     details, so the richer results stored in it - the surface scan among them - are read
@@ -116,7 +116,7 @@ def _run_gate(repo: Path, lang: str, max_type_escapes: int | None,
         repo, lang=lang, exec_tests=False, timeout_seconds=5.0, classify_state_bounds=True,
         # Stated rather than defaulted, and None is the honest value: with exec_tests False
         # no suite runs, so there is no interpreter for this call to choose. The signature
-        # used to supply the None itself, which is what let this call site be missed when
+        # supplying the None itself is what lets this call site be missed when
         # every other one was updated.
         python_executable=None, build_args=()
     )
@@ -182,9 +182,9 @@ def _run_gate(repo: Path, lang: str, max_type_escapes: int | None,
     # line is reporting, so it says "not measured" rather than "0/N".
     #
     # `thread_surface.measured` is asked, rather than the verdict compared against UNREAD.
-    # That comparison named ONE of the three ways of not reading and let the other two
-    # through: until 2026-08-16 a C repository printed "0/0 thread-safety overrides", and at
-    # a baseline of 4 it failed the commit demanding the baseline be lowered to zero.
+    # That comparison names ONE of the three ways of not reading and lets the other two
+    # through: a C repository prints "0/0 thread-safety overrides", and at a baseline of 4
+    # it fails the commit, demanding the baseline be lowered to zero.
     exposed: int | None = None
     thread_ratchet = ""
     if max_thread_exposed is not None:

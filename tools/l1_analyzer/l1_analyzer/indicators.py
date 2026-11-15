@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, TypedDict
 from tree_sitter import Node, Parser
 
 from l1_analyzer import (
+    build_systems,
     c_trace,
     csharp_trace,
     data_tables,
@@ -75,6 +76,7 @@ from l1_analyzer.scope import (  # noqa: F401
     _test_dir_corroborated,
     _test_file_by_name,
     bucketed_paths,
+    shipping_for,
 )
 from l1_analyzer.ts_nodes import descendants
 
@@ -233,11 +235,27 @@ class ExternalRun(TypedDict):
 
 
 def _run_external(cmd: list[str], cwd: Path) -> ExternalRun:
+    """Run one external tool and return what it printed. UTF-8, named rather than inherited.
+
+    `text=True` alone decodes with whatever the host calls its locale encoding, which is UTF-8
+    on Linux and macOS and the ANSI codepage on Windows. Every tool this drives prints UTF-8,
+    so on Windows a repository whose filenames are not Latin-1 killed the thread reading the
+    pipe: babalae/better-genshin-impact ships Chinese filenames, `git ls-files -z` printed
+    them, and cp1252 refused byte 0x8d. `done.stdout` was then None, L1.14 called `.split` on
+    it, and the whole audit of that repository ended in AttributeError with no row at all.
+
+    `errors="replace"` rather than a raise, because a byte this cannot decode is a fact about
+    one filename and not a reason to lose the other nineteen indicators.
+
+    `or ""` because the type says `output: str` and a reader downstream believed it. A decode
+    that produced nothing is an empty string, which every caller already handles, and not None.
+    """
     try:
-        done = subprocess.run(cmd, cwd=str(cwd), text=True, capture_output=True, check=False)
+        done = subprocess.run(cmd, cwd=str(cwd), text=True, capture_output=True, check=False,
+                              encoding="utf-8", errors="replace")
     except (FileNotFoundError, OSError):
         return {"ran": False, "status": -1, "output": ""}
-    return {"ran": True, "status": done.returncode, "output": done.stdout}
+    return {"ran": True, "status": done.returncode, "output": done.stdout or ""}
 
 def _measure(fn: Callable[..., L1Result], *args: object) -> L1Result:
     """Run one measure, and turn its refusal to answer into an n/a naming the reason.
@@ -291,6 +309,11 @@ def compute_source_indicators(
     # the path cover, the thread surface, the state reading and two indicators carrying
     # findings all went into it, so six of its rows disagreed with the line above them.
     results: Panel = {"lang": lang}
+    # WHAT THE BUILD DECLARED, ON EVERY ROW, including the rows where it declared nothing. The
+    # scope arm that reads this keeps every file when a project is silent, and a reader with
+    # only the numbers could not tell a project whose examples were removed from one whose
+    # shipped set we could not determine. See l1_analyzer.shipped.
+    results["shipped"] = shipping_for(repo, LANG_CFG[lang]["extensions"][0])
     results["L1.16"] = _measure(_trailing_whitespace, repo)
     results["L1.17"] = _measure(_god_files, repo)
     results["L1.18"] = _measure(analyze_mutable_state, repo, lang)
@@ -511,6 +534,81 @@ def _god_files(repo: Path) -> L1Result:
         note += "; " + ", ".join(f"{n} >1k LOC scoped out ({r})" for r, n in sorted(scoped_by_reason.items()))
     return {"value": round(god_pct, 2), "band": band_value, "details": _with_skipped(note, skipped)}
 
+# WHICH JVM BUILD SYSTEM A JAVA ROW IS MEASURED BY, since 2026-11-13.
+#
+# Three repositories in the Paper A panel are built by something `java_trace` cannot start:
+# projectlombok/lombok by Apache Ant, openjdk/jdk by make and jtreg, and
+# JetBrains/intellij-community by JPS and Bazel. Each has a driver of its own and
+# `build_systems.driver_for` is the one place that decides which, so the coverage indicator
+# and the determinism indicator cannot disagree about the same clone in the same run. The
+# C# lane lost a day to that exact disagreement on 2026-11-12 and the fix there was the same
+# shape: one function both indicators call.
+#
+# Every other Java repository reaches `java_trace` exactly as before. `driver_for` returns
+# None unless the tree carries the marker of one of the three build systems, and all three
+# markers require the absence of a Maven or Gradle build, so the 43 Maven and Gradle
+# repositories measured on the day this landed never enter it.
+
+
+# AND THE SAME SEAM ON THE C# SIDE, since 2026-11-14.
+#
+# mono/mono is in the panel and `csharp_trace` cannot start its build. It ships no solution a
+# .NET SDK can drive: `msvc/mono.sln` is a Visual Studio C++ solution for building the runtime
+# on Windows, and the .csproj files under its test directories are fixtures for its own MSBuild
+# tests. Its build is `./autogen.sh && make` and its suite is `make check`. Measured through
+# `dotnet test` it read 398,271 enumerated decision points and a suite that never ran, which
+# says nothing about mono and everything about which build tool we pointed at it.
+#
+# The registry is the same one the Java lane reads, for the same reason: one question, one
+# answer, both indicators. Every other C# repository reaches `csharp_trace` exactly as before,
+# because `driver_for` returns None unless a tree carries autogen.sh, configure.ac and
+# Makefile.am together at its root.
+
+
+def _csharp_coverage(repo: Path, timeout_seconds: float, override: str | None) -> L1Result:
+    """L1.19 for a C# repository, from whichever build system builds it."""
+    driver = build_systems.driver_for(repo)
+    if driver is None:
+        return csharp_trace.decision_space_coverage(repo, timeout_seconds,
+                                                    runtime_override=override)
+    return driver["coverage"](repo, timeout_seconds, override)
+
+
+def _csharp_determinism(repo: Path, timeout_seconds: float, override: str | None) -> L1Result:
+    """L1.20 for a C# repository, from whichever build system builds it.
+
+    The same `driver_for` the coverage indicator asked, so a repository cannot be an autotools
+    project to one indicator and a .NET solution to the other. That disagreement cost this lane
+    a day on 2026-11-12."""
+    driver = build_systems.driver_for(repo)
+    if driver is None:
+        return csharp_trace.test_determinism(repo, 5, timeout_seconds,
+                                             runtime_override=override)
+    return driver["determinism"](repo, 5, timeout_seconds, override)
+
+
+def _java_coverage(repo: Path, timeout_seconds: float, override: str | None) -> L1Result:
+    """L1.19 for a Java repository, from whichever build system builds it."""
+    driver = build_systems.driver_for(repo)
+    if driver is None:
+        return java_trace.decision_space_coverage(repo, timeout_seconds,
+                                                  runtime_override=override)
+    return driver["coverage"](repo, timeout_seconds, override)
+
+
+def _java_determinism(repo: Path, timeout_seconds: float, override: str | None) -> L1Result:
+    """L1.20 for a Java repository, from whichever build system builds it.
+
+    The same five runs every language is asked for, and the same `driver_for` the coverage
+    indicator asked, so a repository cannot be an Ant project to one indicator and a Maven
+    project to the other."""
+    driver = build_systems.driver_for(repo)
+    if driver is None:
+        return java_trace.test_determinism(repo, 5, timeout_seconds,
+                                           runtime_override=override)
+    return driver["determinism"](repo, 5, timeout_seconds, override)
+
+
 # The runtime-harness seam. Each entry runs the target repo's OWN suite and returns an
 # L1Result; a language with no entry reports n/a with its reason. To add a language, write a
 # module exposing `decision_space_coverage(repo, timeout, runtime_override)` and
@@ -530,14 +628,19 @@ _COVERAGE_HARNESS = {
         repo, timeout, runtime_override=override),
     "ruby": lambda repo, timeout, override, build_args: ruby_trace.decision_space_coverage(
         repo, timeout, runtime_override=override),
+    # THE LANGUAGE IS PASSED AND NOT DETECTED AGAIN. L1.19 now publishes a share whose
+    # denominator is this module's own enumeration over the production tree, and that
+    # tree is the row's own language: a TypeScript row counts the points in its .ts
+    # files. One module serves both keys because V8 coverage and the Node runners are
+    # language-level; the denominator is the one thing that is not.
     "javascript": lambda repo, timeout, override, build_args: js_trace.decision_space_coverage(
-        repo, timeout, runtime_override=override),
+        repo, "javascript", timeout, runtime_override=override),
     "typescript": lambda repo, timeout, override, build_args: js_trace.decision_space_coverage(
-        repo, timeout, runtime_override=override),
-    "java": lambda repo, timeout, override, build_args: java_trace.decision_space_coverage(
-        repo, timeout, runtime_override=override),
-    "csharp": lambda repo, timeout, override, build_args: csharp_trace.decision_space_coverage(
-        repo, timeout, runtime_override=override),
+        repo, "typescript", timeout, runtime_override=override),
+    "java": lambda repo, timeout, override, build_args: _java_coverage(
+        repo, timeout, override),
+    "csharp": lambda repo, timeout, override, build_args: _csharp_coverage(
+        repo, timeout, override),
     "c": lambda repo, timeout, override, build_args: c_trace.decision_space_coverage(
         repo, timeout, runtime_override=override),
 }
@@ -553,10 +656,10 @@ _DETERMINISM_HARNESS = {
         repo, 5, timeout, runtime_override=override),
     "typescript": lambda repo, timeout, override: js_trace.test_determinism(
         repo, 5, timeout, runtime_override=override),
-    "java": lambda repo, timeout, override: java_trace.test_determinism(
-        repo, 5, timeout, runtime_override=override),
-    "csharp": lambda repo, timeout, override: csharp_trace.test_determinism(
-        repo, 5, timeout, runtime_override=override),
+    "java": lambda repo, timeout, override: _java_determinism(
+        repo, timeout, override),
+    "csharp": lambda repo, timeout, override: _csharp_determinism(
+        repo, timeout, override),
     "c": lambda repo, timeout, override: c_trace.test_determinism(
         repo, 5, timeout, runtime_override=override),
 }
@@ -626,20 +729,65 @@ def _runtime_determinism(repo: Path, lang: str, timeout_seconds: float, python_e
     # refuse here and each had to return _na instead, which is how the gap was found.
     return _measure(harness, repo, timeout_seconds, python_executable)
 
+def published_l19(static: L1Result, cov: L1Result) -> L1Result:
+    """Which of the two L1.19 readings a row publishes: the coverage share when there is one,
+    and otherwise the static enumeration with the refusal said and no number.
+
+    No I/O, and both readings are handed in, which is why this is a function at all. It was
+    the middle of `_decision_space_l19`, between the call that enumerates a tree and the call
+    that runs somebody's suite, so the only way to exercise the decision was to replace both
+    of those names inside this module from a test. This package has a test that refuses
+    exactly that, with the right reason: something the code reaches for should be handed in,
+    and patching a name is the symptom. It caught the test I wrote for the fix below on
+    2026-11-12.
+    """
+    # A reading is a VALUE, not a band. This asked for a band and so could not tell a harness
+    # that measured nothing from one that measured something and withheld the verdict: when
+    # java_trace began withholding a band over a repository measured in part, apple/pkl's row
+    # went from 73.8 per cent to the static count of 5727 with "coverage not measured:
+    # 16271/22058 decision branches exercised by tests" in its prose. Withholding a band has
+    # to qualify a number, never delete it.
+    if isinstance(cov.get("value"), (int, float)):
+        return cov
+    published: L1Result = {**static}
+    published["details"] += f"; coverage not measured: {cov.get('details', 'unavailable')}"
+    # AND THE COUNT IS NOT A SHARE. The static enumeration's value is a number of decision
+    # points, and this fallback used to publish it in the field a reader takes for the share
+    # a suite exercised: videojs/video.js reported L1.19 as 10242 and react-hook-form as
+    # 1043 on 2026-11-12, both of them counts of decision points dressed as percentages,
+    # both from rows whose own prose said "coverage not measured". run_panel reads this by
+    # one rule it states plainly - a value means a publishable number, and a figure that
+    # means nothing gets no value and a reason instead - and this path was the one place in
+    # nine languages that broke it. The count is not lost: it is the first clause of the
+    # details, in words.
+    #
+    # Only where a share was ATTEMPTED and refused. With execution off there is no share to
+    # report and the enumeration is the product, which is what the website asks for.
+    # The count keeps a field named for what it is, so a reader that wants the enumeration
+    # has somewhere real to read it. `run_panel` publishes it as `l1_19_decision_points`, and
+    # took it from `value` until this fix, which meant it was reading the share's field for a
+    # count: wrong before, and the refusal marker after. One number, one name.
+    counted = published.get("value")
+    if isinstance(counted, (int, float)):
+        published["decision_points"] = counted
+    published["value"] = "n/a"
+    return published
+
+
 def _decision_space_l19(repo: Path, lang: str, exec_tests: bool, timeout_seconds: float,
                         python_executable: str | None, build_args: tuple[str, ...]) -> L1Result:
     """Real coverage when the suite can run; otherwise the static decision-point
-    enumeration with coverage clearly marked not-measured."""
+    enumeration with coverage clearly marked not-measured.
+
+    The two readings are obtained here and the choice between them is `published_l19`'s,
+    which touches nothing and can therefore be asserted on plain values."""
     static = _compute_decision_space(repo, lang)
     if not exec_tests:
         static["details"] += "; coverage not measured (test execution disabled)"
         return static
     cov = _runtime_coverage(repo, lang, timeout_seconds, python_executable, build_args,
                             _COVERAGE_HARNESS)
-    if cov.get("band") != "n/a":
-        return cov
-    static["details"] += f"; coverage not measured: {cov.get('details', 'unavailable')}"
-    return static
+    return published_l19(static, cov)
 
 def _test_determinism_l20(repo: Path, lang: str, exec_tests: bool, timeout_seconds: float,
                           python_executable: str | None) -> L1Result:
@@ -875,6 +1023,37 @@ def _compute_type_escapes(repo: Path, lang: str) -> L1Result:
     density = escape_count / (total_loc / 1000)
     return {"value": round(density, 2), "band": band(density, 1, 5, higher_is_better=False), "details": _with_skipped(f"{escape_count} escapes in {total_loc} production LOC", skipped)}
 
+def decision_points_located(repo: Path, lang: str) -> tuple[list[tuple[Path, int]], int, int]:
+    """Every finite decision point in the production tree as (file, line), files read, unreadable.
+
+    A LIST AND NOT A COUNT, and a list that keeps its duplicates. Two decision points can share
+    one line, so a set of lines would publish a smaller denominator than the enumeration found.
+    The caller that wants the number takes `len`.
+
+    The line is the point's own first line, which is what a branch trace can be asked about: an
+    `if` and an `elif` each start their own line, a `case` arm starts its own, and a conditional
+    expression starts where it is written.
+
+    The walk is `named` descendants, never every child. An unnamed keyword token (`if`, `case`,
+    `switch`) sits inside the very node that already matched, and in Ruby it carries the SAME
+    type string as the node, so walking every child counted every `if` twice in all nine
+    languages. Anonymous tokens are leaves, so skipping them loses no descendant.
+
+    Subscript on the table, not `.get()`: a supported language that declares no decision
+    vocabulary is a gap in the table, and a gap must raise rather than enumerate zero.
+    """
+    decision_types = DECISION_NODE_TYPES[lang]
+    files, skipped, _test_lines = _read_source_bytes(
+        repo, LANG_CFG[lang]["extensions"], scope=PRODUCTION)
+    located: list[tuple[Path, int]] = []
+    for path, src in files:
+        root = parser_for(path.suffix, lang).parse(src).root_node
+        for node in descendants(root, "named"):
+            if node.type in decision_types:
+                located.append((path, node.start_point[0] + 1))
+    return located, len(files), skipped
+
+
 def _compute_decision_space(repo: Path, lang: str) -> L1Result:
     """L1.19, static half: enumerate the finite decision points via tree-sitter.
     A decision point is a construct at which control can take more than one path; the
@@ -887,20 +1066,15 @@ def _compute_decision_space(repo: Path, lang: str) -> L1Result:
         return {"value": "n/a", "band": "n/a", "details": f"no tree-sitter config for {lang}"}
     # Subscript, not .get(): a supported language that declares no decision vocabulary
     # is a gap in the table, and a gap must raise rather than enumerate zero.
-    decision_types = DECISION_NODE_TYPES[lang]
     files, skipped, _test_lines = _read_source_bytes(repo, LANG_CFG[lang]["extensions"], scope=PRODUCTION)
 
-    decision_points = 0
-    for path, src in files:
-        root = parser_for(path.suffix, lang).parse(src).root_node
-
-        # named_children, never children. An unnamed keyword token (`if`, `case`,
-        # `switch`) sits inside the very node that already matched, and in Ruby it
-        # carries the SAME type string as the node, so walking every child counted
-        # every `if` twice in all nine languages. Anonymous tokens are leaves, so
-        # skipping them loses no descendant.
-        decision_points += sum(1 for n in descendants(root, "named")
-                               if n.type in decision_types)
+    # ONE ENUMERATION, COUNTED HERE AND INTERSECTED THERE. The count this function publishes
+    # is L1.19's denominator, and `pytest_trace.decision_space_coverage` needs the same points
+    # with their places to work out which of them a trace exercised. Two walks of the same
+    # grammar would be two numbers that could drift, and the ratio would then be over a
+    # denominator nothing published.
+    located, _files_read, _unreadable = decision_points_located(repo, lang)
+    decision_points = len(located)
 
     # What it counted, and the bound on that count. NOT whether a trace ran: this function
     # serves the website, which runs nothing, and the CLI, which runs the suite, and it used

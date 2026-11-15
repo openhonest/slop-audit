@@ -55,7 +55,7 @@ def _skip_unless(binary: str) -> None:
         pytest.skip(f"{binary} is not on PATH")
 
 
-def _coverage(tracer, repo: pathlib.Path) -> dict:
+def _coverage(tracer, repo: pathlib.Path, name: str = "") -> dict:
     """Each tracer's L1.19 entry point, whose signature differs by one argument."""
     if tracer is pytest_trace:
         return tracer.decision_space_coverage(repo, "python", 120.0, python_executable=None)
@@ -63,6 +63,12 @@ def _coverage(tracer, repo: pathlib.Path) -> dict:
         # Rust selects its toolchain from the crate, so this harness takes neither hint. It
         # does take the build arguments, and an unscoped run passes none.
         return tracer.decision_space_coverage(repo, 120.0, ())
+    if tracer is js_trace:
+        # One module serves the `javascript` and `typescript` keys, and L1.19's denominator is
+        # its own enumeration over the production tree of the row's own language. So the
+        # language is passed, the way pytest_trace's is.
+        return tracer.decision_space_coverage(repo, name or "javascript", 120.0,
+                                              runtime_override=None)
     return tracer.decision_space_coverage(repo, 120.0, runtime_override=None)
 
 
@@ -71,7 +77,7 @@ def _coverage(tracer, repo: pathlib.Path) -> dict:
 def test_an_empty_directory_is_never_banded(name, tracer, binary, _path, _source, tmp_path):
     """The shape Go failed on: nothing of this language anywhere."""
     _skip_unless(binary)
-    result = _coverage(tracer, tmp_path)
+    result = _coverage(tracer, tmp_path, name)
     assert result["band"] not in BANDS, (
         f"{name} banded an empty directory {result['band']} at {result['value']}: "
         f"{result['details']}"
@@ -92,7 +98,7 @@ def test_source_with_no_tests_is_never_banded(name, tracer, binary, path, source
         (tmp_path / "Cargo.toml").write_text(
             '[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2021"\n')
 
-    result = _coverage(tracer, tmp_path)
+    result = _coverage(tracer, tmp_path, name)
     assert result["band"] not in BANDS, (
         f"{name} banded a project with no tests {result['band']} at {result['value']}: "
         f"{result['details']}"

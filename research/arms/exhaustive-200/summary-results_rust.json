@@ -1,0 +1,27 @@
+{
+ "corpus": 200,
+ "measured_ok": 199,
+ "not_measured": [
+  {
+   "repo": "t8y2/dbx",
+   "status": "analyze_error",
+   "detail": "RecursionError('maximum recursion depth exceeded')"
+  }
+ ],
+ "tally": {
+  "not testable": 183,
+  "undetermined": 13,
+  "no state found": 2,
+  "exhaustively testable": 1
+ },
+ "by_language": {
+  "Rust": {
+   "not testable": 183,
+   "undetermined": 13,
+   "no state found": 2,
+   "exhaustively testable": 1
+  }
+ },
+ "exhaustively_testable_share_of_measured": 0.005,
+ "exhaustively_testable_share_of_corpus": 0.005
+}

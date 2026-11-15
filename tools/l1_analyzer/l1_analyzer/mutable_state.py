@@ -363,22 +363,37 @@ def _reference_is_fixed(field: Node, cfg: LangCfg) -> bool:
 
 
 def _declared_type_node(field: Node) -> Node | None:
-    """The node carrying a declaration's type, in both grammars.
+    """The node carrying a declaration's type, in every grammar that declares one.
 
     Java hangs the type on the field declaration. C# hangs it one level down, on the
     `variable_declaration` inside the field, and hangs it on the declaration itself for a
     property. Asking the node and then asking its children reads all three without a
     per-grammar branch.
 
+    TypeScript wraps it one level IN rather than hanging it one level down: the `type` field of
+    a parameter, a class field and a variable declarator alike is a `type_annotation`, whose
+    one named child is the type and whose first token is the colon. So the annotation carries a
+    type without being one, and handing it back is the whole of the printed-colon problem:
+    `promiscuous._takes_unbounded` stripped the colon off the text to get a name, and its own
+    comment records that leaving it on scored TypeScript zero unbounded classes against Java's
+    hundred. The node check beside it was never patched at all and reads
+    `type_annotation` against a list of real type nodes, so an inline `{ [k: string]: number }`
+    read as bounded. `tests/test_the_declared_type_node_reads_typescript.py` states all three
+    shapes with the answers written down before it ran.
+
     None where the grammar recorded no type."""
     own = field.child_by_field_name("type")
-    if own is not None:
-        return own
-    for child in field.children:
-        nested = child.child_by_field_name("type")
-        if nested is not None:
-            return nested
-    return None
+    if own is None:
+        for child in field.children:
+            own = child.child_by_field_name("type")
+            if own is not None:
+                break
+    if own is None:
+        return None
+    if own.type == "type_annotation":
+        inner = [one for one in own.named_children if one.type != "comment"]
+        return inner[0] if len(inner) == 1 else None
+    return own
 
 
 # A type whose elements are writable however fixed the reference is.

@@ -54,6 +54,8 @@ MATCH = (
     "        match self.mode:\n"
     "            case 'fast':\n"
     "                return 1\n"
+    "            case 'slow':\n"
+    "                return 2\n"
     "            case _:\n"
     "                return 0\n"
 )
@@ -162,7 +164,16 @@ def test_the_match_statement_has_a_rule_now_and_is_no_longer_backlog(tmp_path):
     result = _classify(tmp_path, MATCH)
     assert result["counts"][state_bounds.UNRESOLVED] == 0, "match is measured now"
     finding = result["findings"][0]
-    # Three: the two literal cases and the fall-through, which is a class of its own.
+    # THREE, AND THE ARITHMETIC IS: the arms carrying a value, plus one. That one is the
+    # catch-all's own class when somebody wrote a catch-all and the no-match class when nobody
+    # did, so recognising the catch-all tells those two apart without changing the total. Here
+    # two named arms, `fast` and `slow`, plus the class holding everything else.
+    #
+    # THIS EXPECTATION USED TO BE RIGHT FOR THE WRONG REASON. The fixture carried ONE named arm
+    # while this comment said two, and the count reached three by treating the catch-all as a
+    # value AND adding one for values matching nothing, which counts the same outcome twice. The
+    # second named arm was added on 2026-11-14 so the fixture says what the comment says, and so
+    # that the `+1` is exercised against a count greater than one.
     assert finding["partition"]["classes"] == 3, finding["partition"]
     assert finding["partition"]["counted"] is True
     assert finding["silence"] == ""

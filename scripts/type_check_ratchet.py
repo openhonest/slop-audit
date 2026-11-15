@@ -76,6 +76,13 @@ def main() -> int:
               f"Lower it to {errors}: a baseline looser than reality lets the next one in "
               "for free.")
         return 1
+    # SAY WHAT WAS MEASURED, even when there is nothing to report. This printed nothing on
+    # success until 2026-11-12, and a gate that is silent when it passes cannot be told from
+    # a gate that did not run: one agent that day read `exit 0` beside no output, suspected
+    # this script of passing on an empty measurement, and spent its own time reading the
+    # source to find out otherwise. The no-count branch above does return 1, so the exit code
+    # was always honest. The output was not, and the exit code is not what a person reads.
+    print(f"the type checker found {errors} errors, at the ratchet of {CEILING}")
     return 0
 
 
