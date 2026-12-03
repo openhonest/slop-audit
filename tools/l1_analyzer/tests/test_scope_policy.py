@@ -255,19 +255,24 @@ def test_the_scope_table_names_every_indicator_the_shipped_rule_moves(tmp_path):
     assert moved == _declared_unshipped_indicators() & set(declares)
 
 
-def test_a_repository_whose_build_declares_nothing_puts_that_on_the_row(tmp_path):
-    """The case a reader most needs to see. A project that names no packages keeps every file,
-    which is indistinguishable from a project whose examples were removed unless the row says
-    which happened. So the row carries the answer and the sentence that produced it."""
+def test_a_project_whose_build_declares_nothing_puts_that_on_the_row(tmp_path):
+    """The case a reader most needs to see. A project that names no packages keeps its own
+    files, which is indistinguishable from a project whose examples were removed unless the row
+    says which happened. So the row counts the projects on each side and carries the sentence.
+
+    Counts rather than one verdict, because the unit is the project: a repository of 36 .NET
+    projects where 24 declare and 12 do not has no single answer, and giving it one is what
+    removed yarp's two published packages while keeping its samples."""
     silent = _panel(_make_shipping_repo(tmp_path / "silent", _DECLARES_NOTHING))
-    assert silent["shipped"]["declared"] is False
-    assert silent["shipped"]["roots"] == ()
-    assert "declares no packages" in silent["shipped"]["by"]
+    assert silent["shipped"]["declared"] == 0
+    assert silent["shipped"]["silent"] == 1
+    assert silent["shipped"]["silent_projects"] == ["."]
+    assert "none of which declared what it ships" in silent["shipped"]["by"]
 
     declares = _panel(_make_shipping_repo(tmp_path / "declares", _DECLARES))
-    assert declares["shipped"]["declared"] is True
-    assert declares["shipped"]["roots"] == ("pkg",)
-    assert "[tool.setuptools] packages" in declares["shipped"]["by"]
+    assert declares["shipped"]["declared"] == 1
+    assert declares["shipped"]["silent"] == 0
+    assert "1 of 1 project(s) declared" in declares["shipped"]["by"]
 
 
 def test_a_whole_repo_indicator_does_not_move_when_a_test_directory_is_scoped_out(tmp_path):

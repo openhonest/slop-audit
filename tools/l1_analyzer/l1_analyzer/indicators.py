@@ -76,7 +76,7 @@ from l1_analyzer.scope import (  # noqa: F401
     _test_dir_corroborated,
     _test_file_by_name,
     bucketed_paths,
-    shipping_for,
+    shipping_row,
 )
 from l1_analyzer.ts_nodes import descendants
 
@@ -309,11 +309,6 @@ def compute_source_indicators(
     # the path cover, the thread surface, the state reading and two indicators carrying
     # findings all went into it, so six of its rows disagreed with the line above them.
     results: Panel = {"lang": lang}
-    # WHAT THE BUILD DECLARED, ON EVERY ROW, including the rows where it declared nothing. The
-    # scope arm that reads this keeps every file when a project is silent, and a reader with
-    # only the numbers could not tell a project whose examples were removed from one whose
-    # shipped set we could not determine. See l1_analyzer.shipped.
-    results["shipped"] = shipping_for(repo, LANG_CFG[lang]["extensions"][0])
     results["L1.16"] = _measure(_trailing_whitespace, repo)
     results["L1.17"] = _measure(_god_files, repo)
     results["L1.18"] = _measure(analyze_mutable_state, repo, lang)
@@ -345,6 +340,15 @@ def compute_source_indicators(
         # concurrency audit surface, never a race verdict.
         from l1_analyzer import thread_surface
         results["thread_surface"] = thread_surface.scan(repo, lang)
+        # WHAT THE BUILD DECLARED, ON EVERY ROW IT IS ASKED FOR, including the rows where
+        # it declared nothing: a reader with only the numbers cannot tell a project whose
+        # examples were removed from one whose shipped set we could not determine.
+        #
+        # GATED HERE, BESIDE THE OTHER ADDED READINGS, AND IT WAS NOT. Written at the top of
+        # this function it appeared in a run with the flag off, which is the pre-registered
+        # path, and the registered bytes are what that path exists to reproduce. The golden
+        # comparison caught it; nothing else would have.
+        results["shipped"] = shipping_row(repo, LANG_CFG[lang]["extensions"][0])
         from l1_analyzer import absolute_paths
         # The scan's own shape, not the shared refusal type. `_measure` is the package's
         # single handler for a measure that declines, and it hands back a value, a band and

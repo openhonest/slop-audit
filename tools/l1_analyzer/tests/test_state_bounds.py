@@ -166,8 +166,12 @@ def test_on_mode_is_additive_l18_identical_plus_l18b(tmp_path):
     # defined after Paper A's collection had begun, so it is gated here for the same reason as
     # the rest. A pre-registered run passes False and gets exactly the registered set, which
     # is what makes an exploratory indicator safe to add at all.
+    # `shipped` joined them on 2026-11-15: what each project's own build declares it ships,
+    # which the scope rule reads. It is a disclosure rather than an indicator, and it is gated
+    # with the rest because it was written on every run for an hour, including the
+    # pre-registered path, where the registered bytes are the whole point.
     assert set(on) - set(off) == {"L1.18b", "L1.18p", "path_cover", "thread_surface",
-                                  "absolute_paths"}
+                                  "absolute_paths", "shipped"}
 
 
 def test_unsupported_language_is_na_not_guessed(tmp_path):

@@ -140,7 +140,8 @@ NOT_MAPPED: dict[str, str] = {
         "L1.1", "L1.2", "L1.3", "L1.4", "L1.5", "L1.6", "L1.7", "L1.8", "L1.9", "L1.10",
         "L1.11", "L1.12", "L1.13", "L1.14", "L1.15", "L1.16", "L1.17", "L1.18", "L1.18b",
         "L1.19", "L1.20", "absolute_paths", "coverage_proofs", "honest_code",
-        "interleaving_robustness", "lang", "path_cover", "proofs", "race", "thread_surface",
+        "interleaving_robustness", "lang", "path_cover", "proofs", "race", "shipped",
+        "thread_surface",
     )
 }
 

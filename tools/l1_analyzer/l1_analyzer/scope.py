@@ -590,7 +590,7 @@ def _repo_has_packages(repo: Path) -> bool:
 
 # honest-code-allow: L1.21.9 - measured before the cache was kept, and the numbers are in the docstring
 @lru_cache(maxsize=256)
-def shipping_for(repo: Path, extension: str) -> shipped_build.Shipped:
+def shipping_for(repo: Path, extension: str) -> shipped_build.Shipping:
     """What this repository's build declares it ships, for one file extension.
 
     MEASURED, NOT ASSUMED, because a cache put in ahead of a measurement is a guess. One cold
@@ -608,7 +608,13 @@ def shipping_for(repo: Path, extension: str) -> shipped_build.Shipped:
     cannot drift apart about which directories are vendored, nested or ignored by git."""
     def find(pattern: str) -> list[Path]:
         return [f for f in _rglob_files(repo, pattern) if not _in_ignored_dir(f, ())]
-    return shipped_build.declared_shipping(repo, extension, find)
+    return shipped_build.declared_shipping(repo, extension, find, _IGNORE_DIRS)
+
+
+def shipping_row(repo: Path, extension: str) -> dict[str, object]:
+    """What the row says about this repository's declarations: the counts, the sentence, and
+    the silent projects by name. One function so the panel and a reader cannot disagree."""
+    return shipped_build.disclosure(shipping_for(repo, extension))
 
 
 @boundary
@@ -647,13 +653,15 @@ def _bucket_reason(path: Path, repo: Path, has_packages: bool, scope: str) -> st
     # `testassets` and `samples`. A name list would be the same mistake as `has_tests()`
     # matching filenames while the build decided, so the project's own build file answers.
     #
-    # A project that declares nothing keeps every file, and `shipping_for(...)["by"]` says why
-    # on the row. Silence here is the one case a reader most needs to see, so it is never
-    # resolved into a default.
+    # THE UNIT IS THE PROJECT. A file belongs to the deepest project above it, and a project
+    # that declares nothing keeps its own files whatever its neighbours declared. Rolling a
+    # repository into one verdict is what removed yarp's two published packages while keeping
+    # its samples, and what left every zod and vite source file in the measurement. Silence is
+    # the one case a reader most needs to see, so it is never resolved into a default, and
+    # `shipping_row` counts the silent projects on the row.
     if "unshipped" in calls and repo in path.parents:
         says = shipping_for(repo, path.suffix.lower())
-        if says["declared"] and not shipped_build.inside(
-                path.relative_to(repo).as_posix(), says["roots"]):
+        if not shipped_build.ships(says, path.relative_to(repo).as_posix()):
             return "unshipped"
     # Machine output is not the author's code. Measuring its mutable state, its type
     # escapes or its conformity reports on a code generator nobody in this repository
