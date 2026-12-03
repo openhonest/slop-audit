@@ -54,44 +54,34 @@ _A_MARKER = "import pytest"      # one of _TEST_FRAMEWORK_MARKERS: the claim is 
 _TRAILING_WS = " "
 
 
-def _make_repo(root: Path, first_line: str) -> Path:
-    """A repo with one production package and one directory named `tests/`.
+_CORE = (
+    "from typing import Any\n"
+    "\n"
+    "REGISTRY = {}\n"
+    "\n"
+    "def register(key, value: Any) -> None:\n"
+    "    REGISTRY[key] = value\n"
+    "\n"
+    "def pick(flag):\n"
+    "    if flag:\n"
+    "        return 1\n"
+    "    return 0\n"
+)
 
-    `first_line` is the ONLY difference between the two builds, and both builds are the
-    same number of lines. That matters: an extra line would move the whole-repo
-    indicators (L1.16 reads every file, tests included) for a reason that has nothing to
-    do with scope, and the guard would then be asserting against noise.
 
-    No file under `tests/` is named like a test file, so the directory's name is
-    corroborated by content or not at all."""
-    (root / "pkg").mkdir(parents=True)
-    (root / "pkg" / "__init__.py").write_text("")
-    (root / "pkg" / "core.py").write_text(
-        "from typing import Any\n"
-        "\n"
-        "REGISTRY = {}\n"
-        "\n"
-        "def register(key, value: Any) -> None:\n"
-        "    REGISTRY[key] = value\n"
-        "\n"
-        "def pick(flag):\n"
-        "    if flag:\n"
-        "        return 1\n"
-        "    return 0\n"
-    )
+def _probe_lines(first_line: str) -> list[str]:
+    """The probe file both fixtures plant, one copy so they cannot drift apart.
 
+    It carries one of everything the scope-reading indicators measure: `Any` annotations for
+    L1.15, a module-level dict for L1.18, an absolute path, a fabricated credential for L1.14,
+    a mutable default argument, 300 near-identical functions for L1.13 and L1.17, and a branch
+    in each for L1.19 and the path cover."""
     lines = [
         first_line,
         "from typing import Any",
         "",
         "CACHE = {}",
         'ROOT = "/Users/fixture/checkout"',
-        # A fabricated credential, in BOTH builds, so the guard can see L1.14 move. L1.14
-        # counts the whole tree either way, but it splits the count into production and
-        # test hits, and that split reads the corroboration rule. Without a planted
-        # credential the entry is identical in both builds and L1.14 could join a
-        # test-excluding scope leaving no trace, which is the hole _TRAILING_WS closes for
-        # L1.16.
         'TOKEN = "' + "ghp_" + "q7Rn2Xk9Lm4Pz8Tv1Bd6Hs3Jw5Ny0Cf8Ge2" + '"',
         "",
         "def collect(items=[]):",
@@ -104,6 +94,62 @@ def _make_repo(root: Path, first_line: str) -> Path:
     for i in range(_PROBES):
         lines += [f"def probe_{i}(flag) -> Any:", "    if flag:", f"        return {i}",
                   "    return 0" + _TRAILING_WS, ""]
+    return lines
+
+
+# The one field that differs between the two shipped-rule builds. Both are valid under
+# `[tool.setuptools]`, both are the same number of lines and the same length, and only the
+# first is a declaration of what the project ships.
+_DECLARES = ('[project]\nname = "fixture"\nversion = "0"\n\n'
+             '[tool.setuptools]\npackages = ["pkg"]\n')
+_DECLARES_NOTHING = ('[project]\nname = "fixture"\nversion = "0"\n\n'
+                     '[tool.setuptools]\nplatform = ["pkg"]\n')
+
+
+def _make_shipping_repo(root: Path, pyproject: str) -> Path:
+    """One package the build may or may not name, and one `examples/` directory beside it.
+
+    `examples/` is the shape four columns found on 2026-11-15: not a test directory, not
+    vendored, not generated, and not shipped by any build that names its packages."""
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "__init__.py").write_text("")
+    (root / "pkg" / "core.py").write_text(_CORE)
+    (root / "pyproject.toml").write_text(pyproject)
+    (root / "examples").mkdir()
+    (root / "examples" / "probes.py").write_text("\n".join(_probe_lines(_NOT_A_MARKER)) + "\n")
+    return root
+
+
+def _declared_unshipped_indicators() -> set[str]:
+    """Every indicator declared under a scope that asks the build what it ships."""
+    return {
+        indicator
+        for policy in scope.SCOPES.values()
+        if "unshipped" in policy["buckets"]
+        for indicator in policy["indicators"]
+    }
+
+
+def _make_repo(root: Path, first_line: str) -> Path:
+    """A repo with one production package and one directory named `tests/`.
+
+    `first_line` is the ONLY difference between the two builds, and both builds are the
+    same number of lines. That matters: an extra line would move the whole-repo
+    indicators (L1.16 reads every file, tests included) for a reason that has nothing to
+    do with scope, and the guard would then be asserting against noise.
+
+    No file under `tests/` is named like a test file, so the directory's name is
+    corroborated by content or not at all."""
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "__init__.py").write_text("")
+    (root / "pkg" / "core.py").write_text(_CORE)
+
+    # A fabricated credential rides in the probe file in BOTH builds, so the guard can see
+    # L1.14 move. L1.14 counts the whole tree either way, but it splits the count into
+    # production and test hits, and that split reads the corroboration rule. Without a planted
+    # credential the entry is identical in both builds and L1.14 could join a test-excluding
+    # scope leaving no trace, which is the hole _TRAILING_WS closes for L1.16.
+    lines = _probe_lines(first_line)
     (root / "tests").mkdir()
     (root / "tests" / "suite.py").write_text("\n".join(lines) + "\n")
     return root
@@ -188,6 +234,45 @@ def test_the_scope_table_names_every_indicator_the_test_directory_rule_moves(tmp
     declared = _declared_test_scope_indicators()
 
     assert moved == declared & set(measured)
+
+
+def test_the_scope_table_names_every_indicator_the_shipped_rule_moves(tmp_path):
+    """The same proof, for the rule that asks the build what it ships.
+
+    One field name inside `[tool.setuptools]` is the only difference between the two builds.
+    In one the project names `pkg` as the package it ships, so `examples/probes.py` is not
+    production; in the other it names no packages at all, so every file is kept and the row
+    says the build declared nothing.
+
+    `shipped` is excluded from the comparison on purpose. It is the disclosure of this rule's
+    own answer rather than an indicator, it is meant to differ between the two builds, and the
+    test below asserts what it says in each."""
+    declares = _panel(_make_shipping_repo(tmp_path / "declares", _DECLARES))
+    silent = _panel(_make_shipping_repo(tmp_path / "silent", _DECLARES_NOTHING))
+
+    moved = _moved(declares, silent) - {"shipped"}
+
+    assert moved == _declared_unshipped_indicators() & set(declares)
+
+
+def test_a_project_whose_build_declares_nothing_puts_that_on_the_row(tmp_path):
+    """The case a reader most needs to see. A project that names no packages keeps its own
+    files, which is indistinguishable from a project whose examples were removed unless the row
+    says which happened. So the row counts the projects on each side and carries the sentence.
+
+    Counts rather than one verdict, because the unit is the project: a repository of 36 .NET
+    projects where 24 declare and 12 do not has no single answer, and giving it one is what
+    removed yarp's two published packages while keeping its samples."""
+    silent = _panel(_make_shipping_repo(tmp_path / "silent", _DECLARES_NOTHING))
+    assert silent["shipped"]["declared"] == 0
+    assert silent["shipped"]["silent"] == 1
+    assert silent["shipped"]["silent_projects"] == ["."]
+    assert "none of which declared what it ships" in silent["shipped"]["by"]
+
+    declares = _panel(_make_shipping_repo(tmp_path / "declares", _DECLARES))
+    assert declares["shipped"]["declared"] == 1
+    assert declares["shipped"]["silent"] == 0
+    assert "1 of 1 project(s) declared" in declares["shipped"]["by"]
 
 
 def test_a_whole_repo_indicator_does_not_move_when_a_test_directory_is_scoped_out(tmp_path):

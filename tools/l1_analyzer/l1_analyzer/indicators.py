@@ -76,6 +76,7 @@ from l1_analyzer.scope import (  # noqa: F401
     _test_dir_corroborated,
     _test_file_by_name,
     bucketed_paths,
+    shipping_row,
 )
 from l1_analyzer.ts_nodes import descendants
 
@@ -339,6 +340,15 @@ def compute_source_indicators(
         # concurrency audit surface, never a race verdict.
         from l1_analyzer import thread_surface
         results["thread_surface"] = thread_surface.scan(repo, lang)
+        # WHAT THE BUILD DECLARED, ON EVERY ROW IT IS ASKED FOR, including the rows where
+        # it declared nothing: a reader with only the numbers cannot tell a project whose
+        # examples were removed from one whose shipped set we could not determine.
+        #
+        # GATED HERE, BESIDE THE OTHER ADDED READINGS, AND IT WAS NOT. Written at the top of
+        # this function it appeared in a run with the flag off, which is the pre-registered
+        # path, and the registered bytes are what that path exists to reproduce. The golden
+        # comparison caught it; nothing else would have.
+        results["shipped"] = shipping_row(repo, LANG_CFG[lang]["extensions"][0])
         from l1_analyzer import absolute_paths
         # The scan's own shape, not the shared refusal type. `_measure` is the package's
         # single handler for a measure that declines, and it hands back a value, a band and
@@ -544,6 +554,43 @@ def _god_files(repo: Path) -> L1Result:
 # repositories measured on the day this landed never enter it.
 
 
+# AND THE SAME SEAM ON THE C# SIDE, since 2026-11-14.
+#
+# mono/mono is in the panel and `csharp_trace` cannot start its build. It ships no solution a
+# .NET SDK can drive: `msvc/mono.sln` is a Visual Studio C++ solution for building the runtime
+# on Windows, and the .csproj files under its test directories are fixtures for its own MSBuild
+# tests. Its build is `./autogen.sh && make` and its suite is `make check`. Measured through
+# `dotnet test` it read 398,271 enumerated decision points and a suite that never ran, which
+# says nothing about mono and everything about which build tool we pointed at it.
+#
+# The registry is the same one the Java lane reads, for the same reason: one question, one
+# answer, both indicators. Every other C# repository reaches `csharp_trace` exactly as before,
+# because `driver_for` returns None unless a tree carries autogen.sh, configure.ac and
+# Makefile.am together at its root.
+
+
+def _csharp_coverage(repo: Path, timeout_seconds: float, override: str | None) -> L1Result:
+    """L1.19 for a C# repository, from whichever build system builds it."""
+    driver = build_systems.driver_for(repo)
+    if driver is None:
+        return csharp_trace.decision_space_coverage(repo, timeout_seconds,
+                                                    runtime_override=override)
+    return driver["coverage"](repo, timeout_seconds, override)
+
+
+def _csharp_determinism(repo: Path, timeout_seconds: float, override: str | None) -> L1Result:
+    """L1.20 for a C# repository, from whichever build system builds it.
+
+    The same `driver_for` the coverage indicator asked, so a repository cannot be an autotools
+    project to one indicator and a .NET solution to the other. That disagreement cost this lane
+    a day on 2026-11-12."""
+    driver = build_systems.driver_for(repo)
+    if driver is None:
+        return csharp_trace.test_determinism(repo, 5, timeout_seconds,
+                                             runtime_override=override)
+    return driver["determinism"](repo, 5, timeout_seconds, override)
+
+
 def _java_coverage(repo: Path, timeout_seconds: float, override: str | None) -> L1Result:
     """L1.19 for a Java repository, from whichever build system builds it."""
     driver = build_systems.driver_for(repo)
@@ -585,14 +632,19 @@ _COVERAGE_HARNESS = {
         repo, timeout, runtime_override=override),
     "ruby": lambda repo, timeout, override, build_args: ruby_trace.decision_space_coverage(
         repo, timeout, runtime_override=override),
+    # THE LANGUAGE IS PASSED AND NOT DETECTED AGAIN. L1.19 now publishes a share whose
+    # denominator is this module's own enumeration over the production tree, and that
+    # tree is the row's own language: a TypeScript row counts the points in its .ts
+    # files. One module serves both keys because V8 coverage and the Node runners are
+    # language-level; the denominator is the one thing that is not.
     "javascript": lambda repo, timeout, override, build_args: js_trace.decision_space_coverage(
-        repo, timeout, runtime_override=override),
+        repo, "javascript", timeout, runtime_override=override),
     "typescript": lambda repo, timeout, override, build_args: js_trace.decision_space_coverage(
-        repo, timeout, runtime_override=override),
+        repo, "typescript", timeout, runtime_override=override),
     "java": lambda repo, timeout, override, build_args: _java_coverage(
         repo, timeout, override),
-    "csharp": lambda repo, timeout, override, build_args: csharp_trace.decision_space_coverage(
-        repo, timeout, runtime_override=override),
+    "csharp": lambda repo, timeout, override, build_args: _csharp_coverage(
+        repo, timeout, override),
     "c": lambda repo, timeout, override, build_args: c_trace.decision_space_coverage(
         repo, timeout, runtime_override=override),
 }
@@ -610,8 +662,8 @@ _DETERMINISM_HARNESS = {
         repo, 5, timeout, runtime_override=override),
     "java": lambda repo, timeout, override: _java_determinism(
         repo, timeout, override),
-    "csharp": lambda repo, timeout, override: csharp_trace.test_determinism(
-        repo, 5, timeout, runtime_override=override),
+    "csharp": lambda repo, timeout, override: _csharp_determinism(
+        repo, timeout, override),
     "c": lambda repo, timeout, override: c_trace.test_determinism(
         repo, 5, timeout, runtime_override=override),
 }
@@ -975,6 +1027,37 @@ def _compute_type_escapes(repo: Path, lang: str) -> L1Result:
     density = escape_count / (total_loc / 1000)
     return {"value": round(density, 2), "band": band(density, 1, 5, higher_is_better=False), "details": _with_skipped(f"{escape_count} escapes in {total_loc} production LOC", skipped)}
 
+def decision_points_located(repo: Path, lang: str) -> tuple[list[tuple[Path, int]], int, int]:
+    """Every finite decision point in the production tree as (file, line), files read, unreadable.
+
+    A LIST AND NOT A COUNT, and a list that keeps its duplicates. Two decision points can share
+    one line, so a set of lines would publish a smaller denominator than the enumeration found.
+    The caller that wants the number takes `len`.
+
+    The line is the point's own first line, which is what a branch trace can be asked about: an
+    `if` and an `elif` each start their own line, a `case` arm starts its own, and a conditional
+    expression starts where it is written.
+
+    The walk is `named` descendants, never every child. An unnamed keyword token (`if`, `case`,
+    `switch`) sits inside the very node that already matched, and in Ruby it carries the SAME
+    type string as the node, so walking every child counted every `if` twice in all nine
+    languages. Anonymous tokens are leaves, so skipping them loses no descendant.
+
+    Subscript on the table, not `.get()`: a supported language that declares no decision
+    vocabulary is a gap in the table, and a gap must raise rather than enumerate zero.
+    """
+    decision_types = DECISION_NODE_TYPES[lang]
+    files, skipped, _test_lines = _read_source_bytes(
+        repo, LANG_CFG[lang]["extensions"], scope=PRODUCTION)
+    located: list[tuple[Path, int]] = []
+    for path, src in files:
+        root = parser_for(path.suffix, lang).parse(src).root_node
+        for node in descendants(root, "named"):
+            if node.type in decision_types:
+                located.append((path, node.start_point[0] + 1))
+    return located, len(files), skipped
+
+
 def _compute_decision_space(repo: Path, lang: str) -> L1Result:
     """L1.19, static half: enumerate the finite decision points via tree-sitter.
     A decision point is a construct at which control can take more than one path; the
@@ -987,20 +1070,15 @@ def _compute_decision_space(repo: Path, lang: str) -> L1Result:
         return {"value": "n/a", "band": "n/a", "details": f"no tree-sitter config for {lang}"}
     # Subscript, not .get(): a supported language that declares no decision vocabulary
     # is a gap in the table, and a gap must raise rather than enumerate zero.
-    decision_types = DECISION_NODE_TYPES[lang]
     files, skipped, _test_lines = _read_source_bytes(repo, LANG_CFG[lang]["extensions"], scope=PRODUCTION)
 
-    decision_points = 0
-    for path, src in files:
-        root = parser_for(path.suffix, lang).parse(src).root_node
-
-        # named_children, never children. An unnamed keyword token (`if`, `case`,
-        # `switch`) sits inside the very node that already matched, and in Ruby it
-        # carries the SAME type string as the node, so walking every child counted
-        # every `if` twice in all nine languages. Anonymous tokens are leaves, so
-        # skipping them loses no descendant.
-        decision_points += sum(1 for n in descendants(root, "named")
-                               if n.type in decision_types)
+    # ONE ENUMERATION, COUNTED HERE AND INTERSECTED THERE. The count this function publishes
+    # is L1.19's denominator, and `pytest_trace.decision_space_coverage` needs the same points
+    # with their places to work out which of them a trace exercised. Two walks of the same
+    # grammar would be two numbers that could drift, and the ratio would then be over a
+    # denominator nothing published.
+    located, _files_read, _unreadable = decision_points_located(repo, lang)
+    decision_points = len(located)
 
     # What it counted, and the bound on that count. NOT whether a trace ran: this function
     # serves the website, which runs nothing, and the CLI, which runs the suite, and it used

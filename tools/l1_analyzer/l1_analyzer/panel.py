@@ -54,6 +54,11 @@ Panel = TypedDict("Panel", {
     # fields, and the findings are what makes the number readable.
     "L1.12": DeadCodeRow,
     "L1.14": SecretScanRow,
+    # What the audited project's own build declares it ships, per project, with the counts
+    # and the sentence a row carries. A disclosure of the scope rule rather than an
+    # indicator: see l1_analyzer.shipped. Undeclared here while the builder wrote it, which
+    # is the same drift the note below describes, caught by the same test.
+    "shipped": "dict[str, object]",
     # Three more the source builder writes beside the indicator codes, gated behind the
     # state-bounds refinement. They were absent from this declaration while the builder
     # wrote them on every default run, which is the drift a declaration exists to catch.
