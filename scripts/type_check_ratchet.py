@@ -56,7 +56,7 @@ def counted(output: str) -> int | None:
 def main() -> int:
     package = Path(__file__).resolve().parent.parent / "tools" / "l1_analyzer"
     run = subprocess.run(
-        ["uv", "run", "mypy", "l1_analyzer", "--ignore-missing-imports"],
+        ["uv", "run", "--extra", "dev", "mypy", "l1_analyzer", "--ignore-missing-imports"],
         cwd=package, capture_output=True, text=True, check=False)
     output = run.stdout + run.stderr
     errors = counted(output)

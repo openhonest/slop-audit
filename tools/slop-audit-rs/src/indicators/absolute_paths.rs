@@ -92,6 +92,26 @@ fn windows_arm(chars: &[char], i: usize) -> Option<usize> {
     Some(j - i)
 }
 
+/// Mirrors l1_analyzer.absolute_paths._ELIDED: `/\.{3,}/|\\\.{3,}\\`.
+/// An elided path like `/Users/.../tools/x/y.py` names no machine and is skipped.
+fn is_elided(slice: &[char]) -> bool {
+    let mut i = 0;
+    while i + 4 < slice.len() {
+        let sep = slice[i];
+        if sep == '/' || sep == '\\' {
+            let mut j = i + 1;
+            while j < slice.len() && slice[j] == '.' {
+                j += 1;
+            }
+            if j - (i + 1) >= 3 && j < slice.len() && slice[j] == sep {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Count non-overlapping matches on one line, mirroring re.finditer with the unix arm
 /// tried before the windows arm at each position.
 fn count_line(line: &str) -> usize {
@@ -101,7 +121,9 @@ fn count_line(line: &str) -> usize {
     while i < chars.len() {
         match unix_arm(&chars, i).or_else(|| windows_arm(&chars, i)) {
             Some(len) => {
-                n += 1;
+                if !is_elided(&chars[i..i + len]) {
+                    n += 1;
+                }
                 i += len;
             }
             None => i += 1,

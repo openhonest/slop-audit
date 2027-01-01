@@ -15,7 +15,7 @@
   "L1.20": "n/a",
   "L1.3": "Healthy",
   "L1.4": "Not Healthy",
-  "L1.5": "Slop",
+  "L1.5": "Not Healthy",
   "L1.6": "Slop",
   "L1.7": "Not Healthy",
   "L1.8": "Healthy",
@@ -23,9 +23,8 @@
  },
  "slop": [
   "L1.14",
-  "L1.5",
   "L1.6"
  ],
- "vacuity": 7,
+ "vacuity": 15,
  "vacuity_checker": "18d028bdb001"
 }

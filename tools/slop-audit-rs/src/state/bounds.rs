@@ -26,7 +26,8 @@
 
 use crate::lang_spec::LangSpec;
 use crate::nodes::{
-    descendants, hidden_names, is_lvalue, local_descendants, text,
+    descendants, enclosing_function, function_label, hidden_names, is_lvalue, local_descendants,
+    text,
 };
 use crate::state::cells::{collect_closed_sets, write_key_bound, ClosedSets};
 use crate::state::census;
@@ -34,7 +35,8 @@ use crate::state::constants::{collect_immutable_ctors, declared_constant, immuta
 use crate::state::enumerate;
 use crate::state::filters;
 use crate::state::partition::{
-    self, Partition, INJECTED_SLOT, NEUTRAL, PROMISCUOUS, UNPARSED_REGION, UNRESOLVED,
+    self, compose, discriminators_of, format_commas, Discriminator, Partition, INJECTED_SLOT,
+    NEUTRAL, PROMISCUOUS, UNPARSED_REGION, UNRESOLVED,
 };
 use crate::state::reach;
 use crate::state::reading::{
@@ -91,11 +93,21 @@ fn binding_line(refs: &[Node], sp: &LangSpec) -> usize {
         .unwrap_or(1)
 }
 
-/// One finding, built where it is decided.
+const WIDEST_FUNCTIONS: usize = 50;
+
+/// The function each reference sits in, one entry per reference, in the same order.
+/// Ported from l1_analyzer.state_bounds._enclosing_names.
+fn enclosing_names(refs: &[Node], sp: &LangSpec, src: &[u8]) -> Vec<String> {
+    refs.iter()
+        .map(|r| enclosing_function(*r, sp).map(|f| function_label(f, src)).unwrap_or_default())
+        .collect()
+}
+
+/// One finding and the splits it imposes on each enclosing function, built where it is decided.
 #[allow(clippy::too_many_arguments)]
 fn finding(key: &str, refs: &[Node], rel: &str, sp: &LangSpec, closed_sets: &ClosedSets,
            immutable_ctors: &[String], instance: bool, hidden: &BTreeSet<String>,
-           src: &[u8]) -> Finding {
+           src: &[u8]) -> (Finding, Vec<Discriminator>) {
     let line = binding_line(refs, sp);
     let settled = |verdict: &'static str, drives: bool, part: Partition| Finding {
         state: key.to_string(), verdict, drives_decision: drives, file: rel.to_string(),
@@ -110,9 +122,10 @@ fn finding(key: &str, refs: &[Node], rel: &str, sp: &LangSpec, closed_sets: &Clo
     // distribution the coarseness bound is set from, and a one-value domain has nothing to
     // order either way.
     if declared_constant(refs, sp, src) {
-        return settled(NEUTRAL, false, partition::EMPTY);
+        return (settled(NEUTRAL, false, partition::EMPTY), Vec::new());
     }
 
+    let mut reaches: Vec<partition::Reach> = Vec::new();
     let mut result = if sp.immutable_ctor_rule {
         immutable_const_verdict(refs, immutable_ctors, sp, src)
             .map(|(verdict, drives)| settled(verdict, drives, partition::EMPTY))
@@ -126,7 +139,7 @@ fn finding(key: &str, refs: &[Node], rel: &str, sp: &LangSpec, closed_sets: &Clo
         // judgement is what let a read report unbounded while the writes it reads from
         // could only ever fill two cells.
         let cells = write_key_bound(refs, sp, closed_sets, src);
-        let reaches: Vec<partition::Reach> = refs.iter()
+        reaches = refs.iter()
             // The recursion budget, stated where the recursion starts rather than as a
             // default on the reader itself, so the one caller that sets it and the many
             // recursive calls that spend it do not look identical at the call site.
@@ -166,12 +179,16 @@ fn finding(key: &str, refs: &[Node], rel: &str, sp: &LangSpec, closed_sets: &Clo
     // would report what was not looked at as what was read and found clean. It sits after
     // the filter rather than before it so that no rule can clear it back.
     if hidden.contains(filters::attr_of(key)) {
-        return Finding { state: key.to_string(), verdict: UNRESOLVED, drives_decision: true,
-                         file: rel.to_string(), line, silence: UNPARSED_REGION,
-                         construct: String::new(), silence_line: 0,
-                         partition: partition::UNKNOWN };
+        f = Finding { state: key.to_string(), verdict: UNRESOLVED, drives_decision: true,
+                      file: rel.to_string(), line, silence: UNPARSED_REGION,
+                      construct: String::new(), silence_line: 0,
+                      partition: partition::UNKNOWN };
     }
-    f
+    // Read AFTER the verdict settles, because every override above changes what this state
+    // costs the functions that read it.
+    let splits = discriminators_of(
+        &reaches, &enclosing_names(refs, sp, src), rel, key, f.verdict, f.drives_decision);
+    (f, splits)
 }
 
 /// One file's findings, and every declaration the enumerators walked to reach them.
@@ -188,6 +205,7 @@ pub fn analyze_file(root: Node, rel: &str, sp: &LangSpec, immutable_ctors: &[Str
         ClosedSets::new()
     };
     let mut findings: Vec<Finding> = Vec::new();
+    let mut splits: Vec<Discriminator> = Vec::new();
     let mut visited: BTreeSet<Site> = BTreeSet::new();
     let mut judged: BTreeSet<Site> = BTreeSet::new();
     // The names sitting inside regions this grammar left unparsed, for the whole file. Read
@@ -206,16 +224,20 @@ pub fn analyze_file(root: Node, rel: &str, sp: &LangSpec, immutable_ctors: &[Str
         if refs.is_empty() {
             continue;
         }
-        findings.push(finding(&name, &refs, rel, sp, &closed_sets, immutable_ctors, false,
-                              &hidden, src));
+        let (f, ds) = finding(&name, &refs, rel, sp, &closed_sets, immutable_ctors, false,
+                              &hidden, src);
+        findings.push(f);
+        splits.extend(ds);
         judged.extend(enumerate::sites_of(&module, &name));
     }
 
     // Go: state spans methods, grouped by receiver type.
     if sp.scope_by_receiver {
         for slot in enumerate::go_slots(root, src) {
-            findings.push(finding(&slot.state, &slot.refs, rel, sp, &closed_sets,
-                                  immutable_ctors, slot.writers_enumerable, &hidden, src));
+            let (f, ds) = finding(&slot.state, &slot.refs, rel, sp, &closed_sets,
+                                  immutable_ctors, slot.writers_enumerable, &hidden, src);
+            findings.push(f);
+            splits.extend(ds);
             visited.insert(slot.site.clone());
             judged.insert(slot.site);
         }
@@ -229,8 +251,10 @@ pub fn analyze_file(root: Node, rel: &str, sp: &LangSpec, immutable_ctors: &[Str
             if refs.is_empty() {
                 continue;
             }
-            findings.push(finding(&key, &refs, rel, sp, &closed_sets, immutable_ctors, true,
-                                  &hidden, src));
+            let (f, ds) = finding(&key, &refs, rel, sp, &closed_sets, immutable_ctors, true,
+                                  &hidden, src);
+            findings.push(f);
+            splits.extend(ds);
             judged.extend(enumerate::sites_of(&cands, &key));
         }
     }
@@ -248,12 +272,14 @@ pub fn analyze_file(root: Node, rel: &str, sp: &LangSpec, immutable_ctors: &[Str
     let read = records::slots(root, sp, src, &already)?;
     visited.extend(read.visited);
     for slot in read.slots {
-        findings.push(finding(&slot.state, &slot.refs, rel, sp, &closed_sets, immutable_ctors,
-                              slot.writers_enumerable, &hidden, src));
+        let (f, ds) = finding(&slot.state, &slot.refs, rel, sp, &closed_sets, immutable_ctors,
+                              slot.writers_enumerable, &hidden, src);
+        findings.push(f);
+        splits.extend(ds);
         judged.insert(slot.site);
     }
 
-    Some(FileRead { findings, visited, judged })
+    Some(FileRead { findings, discriminators: splits, visited, judged })
 }
 
 /// The reading for a language this classifier has no table for.
@@ -272,6 +298,7 @@ pub fn na(lang: &str) -> StateReading {
         // table was not counted, and a confident zero would report "there is no state" for a
         // repository nobody read.
         census: census::uncounted(0),
+        cases: compose(&[], WIDEST_FUNCTIONS),
         findings: Vec::new(),
         details: format!("finite-testability classifier has no spec for {lang} yet"),
     }
@@ -303,6 +330,7 @@ pub fn classify(repo: &Path, lang: &str) -> StateReading {
     }
 
     let mut findings: Vec<Finding> = Vec::new();
+    let mut splits: Vec<Discriminator> = Vec::new();
     // The visit record, per file, in the census's site vocabulary. Collected here rather
     // than re-derived later, because only the enumerators know where they went: a second
     // walk written to work out where the first one probably looked is a guess wearing a
@@ -316,6 +344,7 @@ pub fn classify(repo: &Path, lang: &str) -> StateReading {
             return na(lang);
         };
         findings.extend(read.findings);
+        splits.extend(read.discriminators);
         visited.insert(rel.clone(), read.visited);
         judged.insert(rel.clone(), read.judged);
     }
@@ -353,6 +382,7 @@ pub fn classify(repo: &Path, lang: &str) -> StateReading {
     });
     let silence = silence_summary(&findings, total);
     let partition_counts: PartitionSummary = partition_summary(&findings);
+    let cases = compose(&splits, WIDEST_FUNCTIONS);
 
     // The independent denominator. Every number above this line is computed over the state
     // THIS function recognised, and no measure over the enumerated set can see
@@ -364,12 +394,15 @@ pub fn classify(repo: &Path, lang: &str) -> StateReading {
     let details = format!(
         "finite-testability: {} neutral, {} promiscuous, {} unresolved across {total} \
          pieces of state; resolvable fraction {}; silence {}; {} of {} deciding \
-         partitions uncounted. Cardinality is per state and does not compose: two states \
-         that decide the same branch multiply, and this version reports each separately \
-         rather than guessing the product.",
+         partitions uncounted. Exhaustive coverage of {} of {} functions needs {} cases in \
+         all, with {} functions carrying no count because a state they read is unbounded, \
+         undecided or of unrecoverable width. The total is a floor and a ceiling at once: \
+         the per-state roll-up sums where the truth multiplies, and the per-function product \
+         assumes every combination of classes is reachable.",
         counts[NEUTRAL], counts[PROMISCUOUS], counts[UNRESOLVED],
         crate::py_float(resolvable), crate::py_float(silence.fraction),
-        partition_counts.uncounted, partition_counts.deciding_states);
+        partition_counts.uncounted, partition_counts.deciding_states,
+        cases.counted, cases.functions, format_commas(cases.cases), cases.uncounted);
 
     StateReading {
         verdict: verdict.to_string(),
@@ -378,6 +411,7 @@ pub fn classify(repo: &Path, lang: &str) -> StateReading {
         resolvable_fraction: Some(resolvable),
         silence,
         census,
+        cases,
         findings,
         details,
     }

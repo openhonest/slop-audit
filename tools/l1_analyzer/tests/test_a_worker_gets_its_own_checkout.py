@@ -28,11 +28,12 @@ def boundary(fn):
 
 @boundary
 def _repo(tmp_path):
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "lib.rs").write_text("pub fn f() -> i32 { 1 }\n")
-    (tmp_path / "Cargo.toml").write_text("[package]\nname = \"x\"\nversion = \"0.1.0\"\n")
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    return tmp_path
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "lib.rs").write_text("pub fn f() -> i32 { 1 }\n")
+    (repo / "Cargo.toml").write_text("[package]\nname = \"x\"\nversion = \"0.1.0\"\n")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    return repo
 
 
 def test_one_worker_proves_in_the_repository_itself(tmp_path):

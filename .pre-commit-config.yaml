@@ -40,7 +40,7 @@ repos:
 
       - id: type-check
         name: mypy (the annotations are checked rather than believed)
-        entry: uv run --project tools/l1_analyzer python scripts/type_check_ratchet.py
+        entry: uv run --project tools/l1_analyzer --extra dev python scripts/type_check_ratchet.py
         language: system
         pass_filenames: false
         files: \.py$

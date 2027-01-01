@@ -215,6 +215,15 @@ fn measured(repo: &Path, language: &str, exec_tests: bool) -> Vec<Indicator> {
             details: state.details.clone(),
         }
     });
+    // L1.18p. Promiscuous state mutation (exploratory, defined 2026-11-05). Not yet ported
+    // to the binary; emitted explicitly as "not measured" so the panel never hides a gap.
+    record(&mut panel, "L1.18p", || Indicator {
+        code: "L1.18p".into(),
+        label: "promiscuous-state-mutation".into(),
+        value: "not measured".into(),
+        band: "not measured".into(),
+        details: "exploratory indicator (defined 2026-11-05); not ported to the binary yet".into(),
+    });
     // thread_surface, additive: every site where a compiler-enforced thread-safety
     // guarantee is overridden by hand or is simply absent. A fact about the syntax, never a
     // claim that a race exists.

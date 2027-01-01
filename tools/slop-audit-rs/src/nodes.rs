@@ -458,3 +458,45 @@ pub fn mutable_alias_value<'t>(node: Option<Node<'t>>, sp: &LangSpec) -> Option<
     }
     field(Some(n), value_field)
 }
+
+/// The `function_declarator` of a C function definition, walking past pointer wrappers.
+pub fn c_function_declarator<'t>(node: Node<'t>) -> Option<Node<'t>> {
+    let mut declarator = field(Some(node), "declarator");
+    while let Some(d) = declarator {
+        if d.kind() == "function_declarator" {
+            return Some(d);
+        }
+        declarator = field(Some(d), "declarator");
+    }
+    None
+}
+
+/// The declared name of a function node in any of the nine languages.
+/// Ported from l1_analyzer.ts_nodes.function_label.
+pub fn function_label(node: Node, src: &[u8]) -> String {
+    if let Some(named) = field(Some(node), "name") {
+        return text(Some(named), src);
+    }
+    let declarator = c_function_declarator(node);
+    let mut inner = field(declarator, "declarator");
+    while let Some(cur) = inner {
+        if cur.kind() == "identifier" {
+            return text(Some(cur), src);
+        }
+        inner = field(Some(cur), "declarator");
+    }
+    String::new()
+}
+
+/// The nearest function node above `reference`, or `None` at module or class level.
+/// Ported from l1_analyzer.ts_nodes.enclosing_function.
+pub fn enclosing_function<'t>(reference: Node<'t>, sp: &LangSpec) -> Option<Node<'t>> {
+    let mut cur = reference.parent();
+    while let Some(n) = cur {
+        if sp.func_types.contains(&n.kind()) {
+            return Some(n);
+        }
+        cur = n.parent();
+    }
+    None
+}

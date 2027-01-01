@@ -42,4 +42,17 @@ regexes = [
   '''9Xq4Zt7Lm2Rv8Kd3Nb6Hs1Jw5Yc0Pf''',
   '''3f2504e0-4f89-11d3-9a0c-0305e82c3301''',
   '''xGLoLZGEXF_0oUpHyV9_p0I87sS4JKe1cWbuGLno''',
+  '''sk_live_9Zx8Wq7Vt6Ru5''',
+
+  # tools/l1_analyzer/tests/test_the_scan_says_what_clears_its_own_count.py. Synthetic
+  # fixture string beside the Stripe token above to verify the scan reports what clears its
+  # own count.
+  '''9Xq4Lm2Vn8Zc1Bd7Rt5Yw3Hs6Jf0Kg''',
+
+  # tools/slop-audit-rs/src/indicators/secret_rules.rs and secret_scan.rs. Synthetic test
+  # fixtures for the Rust port of L1.14: a QWERTY-row AWS key, a prose PEM header with no
+  # key body, and an invented .env secret.
+  '''AKIAQWERTYUIOPASDFGH''',
+  '''-----BEGIN RSA PRIVATE KEY----- to the repository\.''',
+  '''Zk3qR7vL9wX2mB5nT8yH''',
 ]

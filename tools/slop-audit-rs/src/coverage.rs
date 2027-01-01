@@ -70,6 +70,7 @@ pub const CANONICAL: &[(&str, &str)] = &[
     ("L1.17", "god-files"),
     ("L1.18", "mutable-state"),
     ("L1.18b", "finite-testability"),
+    ("L1.18p", "promiscuous-state-mutation"),
     ("L1.19", "decision-space"),
     // Measured since 2026-09-21, when the decision was taken that this binary runs the
     // audited project's own suite. The panel always produces the row: either a reading, or

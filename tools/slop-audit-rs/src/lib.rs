@@ -125,8 +125,10 @@ pub fn source_files(repo: &Path, exts: &[&str]) -> Vec<(PathBuf, String)> {
 }
 
 /// Conventional build/test/dev tooling recognised by filename, not by directory.
-/// Must equal l1_analyzer.indicators._TOOLING_FILES.
-pub const TOOLING_FILES: &[&str] = &["setup.py", "noxfile.py", "conftest.py", "tasks.py", "manage.py"];
+/// Must equal l1_analyzer.scope._TOOLING_FILES.
+pub const TOOLING_FILES: &[&str] = &[
+    "setup.py", "noxfile.py", "conftest.py", "tasks.py", "manage.py", "hatch_build.py",
+];
 
 /// _GENERATED_MARKERS: header sentinels that machine-generated source carries.
 pub const GENERATED_MARKERS: &[&str] = &[

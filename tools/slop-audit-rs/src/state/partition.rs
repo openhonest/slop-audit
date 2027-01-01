@@ -30,7 +30,7 @@
 //! report that quotes the number says so.
 
 use crate::nodes::{children, field, first_named, text};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
 // Why a reaching-set could not be decided. Silence is a fact about the ANALYZER, so the
@@ -223,6 +223,141 @@ pub fn roll_up(reaches: &[Reach]) -> Partition {
 /// tests at all, however many classes its domain would have had.
 pub fn is_coarse(partition: Partition, drives_decision: bool, bound: i64) -> bool {
     drives_decision && partition.counted && !partition.ordered && partition.classes > bound
+}
+
+/// One split a piece of state imposes on one function.
+/// Ported from l1_analyzer.state_partition.Discriminator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discriminator {
+    pub file: String,
+    pub function: String,
+    pub state: String,
+    pub key: String,
+    pub classes: i64,
+    pub counted: bool,
+}
+
+/// Exhaustive case count for one function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionCases {
+    pub file: String,
+    pub function: String,
+    pub cases: u128,
+    pub splits: usize,
+    pub counted: bool,
+}
+
+/// Per-function exhaustive coverage roll-up over a repository.
+/// Ported from l1_analyzer.state_partition.CaseSummary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CaseSummary {
+    pub functions: usize,
+    pub counted: usize,
+    pub uncounted: usize,
+    pub cases: u128,
+    pub widest: Vec<FunctionCases>,
+}
+
+/// Every split this state imposes, attributed to the function holding each reference.
+/// Ported from l1_analyzer.state_partition.discriminators_of.
+pub fn discriminators_of(reaches: &[Reach], enclosing: &[String], file: &str, state: &str,
+                         verdict: &str, drives_decision: bool) -> Vec<Discriminator> {
+    if !drives_decision {
+        return Vec::new();
+    }
+    let mut out: Vec<Discriminator> = Vec::new();
+    let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
+    if verdict != NEUTRAL {
+        for func in enclosing {
+            if !seen.insert((func.as_str(), state)) {
+                continue;
+            }
+            out.push(Discriminator {
+                file: file.to_string(),
+                function: func.clone(),
+                state: state.to_string(),
+                key: verdict.to_string(),
+                classes: 0,
+                counted: false,
+            });
+        }
+        return out;
+    }
+    if reaches.is_empty() {
+        return Vec::new();
+    }
+    assert_eq!(reaches.len(), enclosing.len(),
+               "discriminators_of: reaches and enclosing must match in length");
+    for (reach, func) in reaches.iter().zip(enclosing.iter()) {
+        if reach.kind != FINITE || !seen.insert((func.as_str(), reach.key.as_str())) {
+            continue;
+        }
+        out.push(Discriminator {
+            file: file.to_string(),
+            function: func.clone(),
+            state: state.to_string(),
+            key: reach.key.clone(),
+            classes: reach.classes,
+            counted: reach.counted,
+        });
+    }
+    out
+}
+
+/// The case count of each function: the product of the distinct splits its decisions read.
+/// Ported from l1_analyzer.state_partition.compose.
+pub fn compose(discriminators: &[Discriminator], widest: usize) -> CaseSummary {
+    let mut groups: BTreeMap<(&str, &str), Vec<&Discriminator>> = BTreeMap::new();
+    for d in discriminators {
+        groups.entry((d.file.as_str(), d.function.as_str())).or_default().push(d);
+    }
+    let mut rows: Vec<FunctionCases> = Vec::with_capacity(groups.len());
+    for ((file, function), ds) in groups {
+        let counted = ds.iter().all(|d| d.counted);
+        let mut cases: u128 = 1;
+        if counted {
+            for d in &ds {
+                let factor = d.classes.max(1) as u128;
+                cases = cases.saturating_mul(factor);
+            }
+        }
+        rows.push(FunctionCases {
+            file: file.to_string(),
+            function: function.to_string(),
+            cases: if counted { cases } else { 0 },
+            splits: ds.len(),
+            counted,
+        });
+    }
+    rows.sort_by(|a, b| b.cases.cmp(&a.cases)
+        .then_with(|| a.file.cmp(&b.file))
+        .then_with(|| a.function.cmp(&b.function)));
+    let counted_count = rows.iter().filter(|r| r.counted).count();
+    let total_cases = rows.iter()
+        .filter(|r| r.counted)
+        .fold(0u128, |acc, r| acc.saturating_add(r.cases));
+    let total_functions = rows.len();
+    rows.truncate(widest);
+    CaseSummary {
+        functions: total_functions,
+        counted: counted_count,
+        uncounted: total_functions - counted_count,
+        cases: total_cases,
+        widest: rows,
+    }
+}
+
+/// Format an integer with comma thousands separators, matching Python's `{n:,}`.
+pub fn format_commas(n: u128) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
 }
 
 /// Literal node types whose values are ordered, across the nine grammars.

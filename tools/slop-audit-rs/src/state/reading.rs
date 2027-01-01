@@ -7,7 +7,7 @@
 //! whether the findings were a list or the counts a table.
 
 use crate::state::census::Census;
-use crate::state::partition::Partition;
+use crate::state::partition::{CaseSummary, Discriminator, Partition};
 use crate::state::sites::Site;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,6 +44,7 @@ pub struct Finding {
 #[derive(Debug, Clone, Default)]
 pub struct FileRead {
     pub findings: Vec<Finding>,
+    pub discriminators: Vec<Discriminator>,
     pub visited: BTreeSet<Site>,
     pub judged: BTreeSet<Site>,
 }
@@ -96,6 +97,7 @@ pub struct StateReading {
     pub resolvable_fraction: Option<f64>,
     pub silence: Silence,
     pub census: Census,
+    pub cases: CaseSummary,
     pub findings: Vec<Finding>,
     pub details: String,
 }

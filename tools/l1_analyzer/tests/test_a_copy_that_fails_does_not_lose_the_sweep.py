@@ -37,10 +37,19 @@ def boundary(fn):
 
 @boundary
 def _repo(tmp_path):
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "lib.rs").write_text("pub fn f() -> i32 { 1 }\n")
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    return tmp_path
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "lib.rs").write_text("pub fn f() -> i32 { 1 }\n")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    return repo
+
+
+def test_copying_a_repo_into_itself_refuses_cleanly(tmp_path):
+    """A destination inside the repository itself must refuse rather than recurse into
+    shutil.copytree until RecursionError."""
+    repo = _repo(tmp_path)
+    assert sweep_pool.copy_checkout(repo, repo / "work" / "worker-0") == ""
+    assert sweep_pool._copy_tree(repo, repo / "work" / "worker-0") == ""
 
 
 def test_a_copy_that_will_not_be_made_leaves_the_sweep_with_fewer_workers(tmp_path, monkeypatch):

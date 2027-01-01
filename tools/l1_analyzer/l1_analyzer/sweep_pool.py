@@ -160,6 +160,10 @@ def copy_checkout(repo: Path, destination: Path) -> str:
     directory behind, and the next thing tried against it fails because the directory
     exists, which reports that instead of the real cause and sends the reader to the wrong
     problem."""
+    # Refuse copying a directory into itself. GNU cp rejects it, and falling through to
+    # shutil.copytree recurses until RecursionError.
+    if destination.resolve().is_relative_to(repo.resolve()):
+        return ""
     shutil.rmtree(destination, ignore_errors=True)
     for command, name in copy_commands(str(repo), str(destination)):
         # check=False: a refused flag is the answer this loop is asking for, and the next
@@ -176,6 +180,8 @@ def _copy_tree(repo: Path, destination: Path) -> str:
 
     Nothing rather than a raise, for the reason the caller gives: a sweep that has already
     bought every proposal must not be thrown away because one directory would not copy."""
+    if destination.resolve().is_relative_to(repo.resolve()):
+        return ""
     try:
         shutil.copytree(repo, destination)
     except OSError:
